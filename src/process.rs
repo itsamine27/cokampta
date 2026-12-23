@@ -12,6 +12,7 @@ use tokio::process::Command;
 use crate::{
     model::ApiError,
     ollama::{call_ollama, encode_image},
+    pnm::{ExportRequest, ExportStatus, export_pnm},
 };
 
 pub fn router() -> Router {
@@ -19,6 +20,7 @@ pub fn router() -> Router {
         .route("/", get(index))
         .route("/api/extract", post(extract))
         .route("/api/schema", get(schema))
+        .route("/api/pnm/export", post(pnm_export))
         .layer(DefaultBodyLimit::max(50 * 1024 * 1024))
 }
 
@@ -30,7 +32,8 @@ async fn schema() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "title": "InvoiceExtraction",
         "requiredReview": ["documentNumber", "documentDate", "supplierMatriculeFiscal", "netTotal", "vatTotal", "grossTotal"],
-        "pnmStatus": "Provisional/unverified; PNM composition and serialization are disabled in this prototype.",
+        "pnmStatus": "sandbox_only: 138-character PNM orchestration active; ready_to_import is disabled until verified_138_profile=true with a sanitized Tunisia 138 fixture.",
+        "pnmStatuses": ["blocked", "sandbox_only", "ready_to_import"],
         "document": {
             "documentType": "string|null",
             "documentNumber": "string|null",
@@ -50,6 +53,16 @@ async fn schema() -> Json<serde_json::Value> {
         },
         "invoiceLines": "Not extracted"
     }))
+}
+
+async fn pnm_export(Json(req): Json<ExportRequest>) -> impl IntoResponse {
+    let result = export_pnm(&req);
+    let status_code = if result.status == ExportStatus::Blocked {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::OK
+    };
+    (status_code, Json(result))
 }
 
 async fn extract(mut multipart: Multipart) -> impl IntoResponse {

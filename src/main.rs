@@ -1,10 +1,6 @@
-mod model;
-mod ollama;
-mod process;
-
 #[tokio::main]
 async fn main() {
-    let app = process::router();
+    let app = coKampta::process::router();
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 3000));
 
     println!("coKampta prototype listening on http://{addr}");

@@ -5,7 +5,7 @@ pub struct ApiError {
     pub error: String,
 }
 
-#[derive(Debug, Deserialize, Serialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct InvoiceExtraction {
     pub document_type: Option<String>,
@@ -24,19 +24,19 @@ pub struct InvoiceExtraction {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct VatLine {
     pub rate: Option<String>,
     pub base: Option<String>,
     pub amount: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct SourceEvidence {
     pub pages: Vec<PageEvidence>,
 }
 
-#[derive(Debug, Deserialize, Serialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct PageEvidence {
     pub page: usize,
     pub note: String,
