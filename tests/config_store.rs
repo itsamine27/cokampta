@@ -64,10 +64,35 @@ fn malformed_cabinet_json_is_reported_in_load_and_status() {
     let store = ConfigStore::new(dir.path().to_path_buf());
     std::fs::write(dir.path().join("cabinet.json"), "{not valid json").unwrap();
 
-    assert!(matches!(store.load_cabinet(), Err(StoreError::Io(_))));
+    assert!(matches!(store.load_cabinet(), Err(StoreError::Validation(_))));
     let status = store.status();
     assert!(!status.cabinet_loaded);
-    assert!(status.warnings.iter().any(|w| w.contains("cabinet validation error")));
+    assert_eq!(status.pnm_capability, "blocked");
+    assert!(status.warnings.iter().any(|w| w.contains("cabinet error")));
+}
+
+#[test]
+fn dossier_reads_validate_schema_and_require_verification_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::new(dir.path().to_path_buf());
+    let dossiers_dir = dir.path().join("dossiers");
+    std::fs::create_dir_all(&dossiers_dir).unwrap();
+
+    // Corrupt dossier JSON surfaces as Validation error and marks status blocked.
+    std::fs::write(dossiers_dir.join("dos_corrupt.json"), "{bad").unwrap();
+    assert!(matches!(store.get_dossier("dos_corrupt"), Err(StoreError::Validation(_))));
+    assert!(matches!(store.list_dossiers(), Err(StoreError::Validation(_))));
+    assert_eq!(store.status().pnm_capability, "blocked");
+    std::fs::remove_file(dossiers_dir.join("dos_corrupt.json")).unwrap();
+
+    // Claiming verified_138_profile=true without verification_reference is rejected.
+    let mut unreferenced = sample_dossier("dos_ver", "VERIFIED CO", "1234567/A/M/000");
+    unreferenced.serialization_profile.verified_138_profile = true;
+    unreferenced.serialization_profile.verification_reference = None;
+    assert!(matches!(
+        store.create_dossier(&unreferenced),
+        Err(StoreError::Validation(_))
+    ));
 }
 
 #[test]

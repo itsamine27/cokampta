@@ -40,7 +40,8 @@
     .then(r=>r.json())
     .then(s=>{
       const mode=s.pnm_capability||'sandbox_only';
-      pnmStatus.textContent=`PNM status: ${mode} (cabinet_loaded=${Boolean(s.cabinet_loaded)}, dossiers=${s.dossier_count??0}, verified_138=${Boolean(s.any_verified_138_profile)}). Invoice line items are not extracted.`;
+      const warn=(s.warnings&&s.warnings.length)?' — '+s.warnings.join('; '):'';
+      pnmStatus.textContent=`PNM status: ${mode} (cabinet_loaded=${Boolean(s.cabinet_loaded)}, dossiers=${s.dossier_count??0}, verified_138=${Boolean(s.any_verified_138_profile)})${warn}. Invoice line items are not extracted.`;
     })
     .catch(()=>{});
 

@@ -493,6 +493,17 @@ pub fn load_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String>
         .map_err(|e| format!("failed to parse JSON from {}: {e}", path.display()))
 }
 
+fn load_json_typed<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, StoreError> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| StoreError::Io(format!("failed to read {}: {e}", path.display())))?;
+    serde_json::from_slice(&bytes).map_err(|e| {
+        StoreError::Validation(vec![format!(
+            "failed to parse JSON from {}: {e}",
+            path.display()
+        )])
+    })
+}
+
 /// Validates that a dossier's `sage_header_name` is unique across a list of dossiers.
 pub fn find_duplicate_headers<'a>(dossiers: &'a [CompanyDossier], target: &CompanyDossier) -> Vec<&'a str> {
     let target_header = target.sage_header_name.trim().to_ascii_lowercase();
@@ -532,6 +543,8 @@ pub fn validate_cabinet(cabinet: &CabinetSpec) -> Result<(), Vec<String>> {
     }
 }
 
+const DOSSIER_ID_ERROR: &str = "dossier_id must be non-empty ASCII alphanumeric, '-', or '_'";
+
 /// Validates a `CompanyDossier` independently and against existing dossiers for uniqueness.
 pub fn validate_dossier(
     dossier: &CompanyDossier,
@@ -545,9 +558,7 @@ pub fn validate_dossier(
         ));
     }
     if !is_safe_id(&dossier.dossier_id) {
-        errors.push(
-            "dossier_id must be non-empty ASCII alphanumeric, '-', or '_'".into(),
-        );
+        errors.push(DOSSIER_ID_ERROR.into());
     }
     if dossier.display_name.trim().is_empty() {
         errors.push("display_name must not be empty".into());
@@ -557,6 +568,17 @@ pub fn validate_dossier(
         dossier.serialization_profile.code_page,
     ) {
         errors.push(err);
+    }
+    if dossier.serialization_profile.verified_138_profile
+        && dossier
+            .serialization_profile
+            .verification_reference
+            .as_deref()
+            .is_none_or(|r| r.trim().is_empty())
+    {
+        errors.push(
+            "verified_138_profile=true requires a non-empty verification_reference".into(),
+        );
     }
     let norm_mf = normalize_matricule(&dossier.fiscal_matricule);
     if norm_mf.is_empty() {
@@ -654,9 +676,7 @@ impl ConfigStore {
 
     fn dossier_path(&self, id: &str) -> Result<PathBuf, StoreError> {
         if !is_safe_id(id) {
-            return Err(StoreError::Validation(vec![
-                "dossier_id must be non-empty ASCII alphanumeric, '-', or '_'".into(),
-            ]));
+            return Err(StoreError::Validation(vec![DOSSIER_ID_ERROR.into()]));
         }
         Ok(self.dossiers_dir().join(format!("{id}.json")))
     }
@@ -666,7 +686,7 @@ impl ConfigStore {
         if !path.exists() {
             return Err(StoreError::NotFound("cabinet.json not found".into()));
         }
-        let cabinet: CabinetSpec = load_json(&path).map_err(StoreError::Io)?;
+        let cabinet: CabinetSpec = load_json_typed(&path)?;
         validate_cabinet(&cabinet).map_err(StoreError::Validation)?;
         Ok(cabinet)
     }
@@ -688,7 +708,8 @@ impl ConfigStore {
             let entry = entry.map_err(|e| StoreError::Io(e.to_string()))?;
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                let d: CompanyDossier = load_json(&path).map_err(StoreError::Io)?;
+                let d: CompanyDossier = load_json_typed(&path)?;
+                validate_dossier(&d, &[]).map_err(StoreError::Validation)?;
                 dossiers.push(d);
             }
         }
@@ -701,7 +722,8 @@ impl ConfigStore {
         if !path.exists() {
             return Err(StoreError::NotFound(format!("dossier '{id}' not found")));
         }
-        let dossier: CompanyDossier = load_json(&path).map_err(StoreError::Io)?;
+        let dossier: CompanyDossier = load_json_typed(&path)?;
+        validate_dossier(&dossier, &[]).map_err(StoreError::Validation)?;
         Ok(dossier)
     }
 
@@ -736,6 +758,7 @@ impl ConfigStore {
 
     pub fn status(&self) -> ConfigStatus {
         let mut warnings = Vec::new();
+        let mut has_error = false;
         let (cabinet_loaded, cabinet_id) = match self.load_cabinet() {
             Ok(c) => (true, Some(c.cabinet_id)),
             Err(StoreError::NotFound(_)) => {
@@ -743,7 +766,8 @@ impl ConfigStore {
                 (false, None)
             }
             Err(err) => {
-                warnings.push(format!("cabinet validation error: {err}"));
+                has_error = true;
+                warnings.push(format!("cabinet error: {err}"));
                 (false, None)
             }
         };
@@ -751,7 +775,8 @@ impl ConfigStore {
         let dossiers = match self.list_dossiers() {
             Ok(list) => list,
             Err(err) => {
-                warnings.push(format!("failed to load dossiers: {err}"));
+                has_error = true;
+                warnings.push(format!("dossier load error: {err}"));
                 Vec::new()
             }
         };
@@ -765,8 +790,10 @@ impl ConfigStore {
             );
         }
 
-        let pnm_capability = if any_verified_138_profile && cabinet_loaded {
-            "ready_to_import_possible"
+        let pnm_capability = if has_error {
+            "blocked"
+        } else if any_verified_138_profile && cabinet_loaded {
+            "ready_to_import"
         } else {
             "sandbox_only"
         }

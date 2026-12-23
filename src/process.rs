@@ -10,7 +10,7 @@ use tempfile::tempdir;
 use tokio::process::Command;
 
 use crate::{
-    config::{CabinetSpec, CompanyDossier, ConfigStore, StoreError},
+    config::{CabinetSpec, CompanyDossier, ConfigStatus, ConfigStore, StoreError},
     model::ApiError,
     ollama::{call_ollama, encode_image},
     pnm::{ExportRequest, ExportStatus, export_pnm},
@@ -81,8 +81,8 @@ fn store_error_response(err: StoreError) -> axum::response::Response {
         .into_response()
 }
 
-async fn config_status(State(store): State<ConfigStore>) -> Json<serde_json::Value> {
-    Json(serde_json::to_value(store.status()).unwrap_or_default())
+async fn config_status(State(store): State<ConfigStore>) -> Json<ConfigStatus> {
+    Json(store.status())
 }
 
 async fn get_cabinet(State(store): State<ConfigStore>) -> impl IntoResponse {
