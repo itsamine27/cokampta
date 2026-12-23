@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>coKampta prototype</title>
+  <style>
+    body{font:16px/1.4 system-ui;max-width:1100px;margin:2rem auto;padding:0 1rem;color:#172033}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem}
+    .card{border:1px solid #ccd4e0;border-radius:.5rem;padding:1rem}
+    pre{white-space:pre-wrap;overflow:auto;max-height:70vh}
+    button{padding:.6rem 1rem}
+    .warning{color:#8a4b08}
+    @media(max-width:800px){.grid{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <h1>Tunisian invoice extraction prototype</h1>
+  <p class="warning">PNM generation is disabled. Invoice line items are not extracted.</p>
+  <div class="grid">
+    <section class="card">
+      <h2>Source</h2>
+      <input id="file" type="file" accept="image/*,.pdf">
+      <p><button id="run">Extract</button></p>
+      <div id="status"></div>
+    </section>
+    <section class="card">
+      <h2>Extraction</h2>
+      <pre id="output">{}</pre>
+    </section>
+  </div>
+  <script>
+  const file=document.querySelector('#file');
+  const run=document.querySelector('#run');
+  const statusEl=document.querySelector('#status');
+  const output=document.querySelector('#output');
+
+  run.onclick=async()=>{
+    if(!file.files[0]){statusEl.textContent='Choose a PDF or image.';return}
+    const form=new FormData();
+    form.append('file',file.files[0]);
+    statusEl.textContent='Processing locally...';
+    output.textContent='';
+    try{
+      const response=await fetch('/api/extract',{method:'POST',body:form});
+      const data=await response.json();
+      output.textContent=JSON.stringify(data,null,2);
+      statusEl.textContent=response.ok?'Extraction complete':'Extraction failed';
+    }catch(error){statusEl.textContent='Request failed: '+error}
+  };
+  </script>
+</body>
+</html>
