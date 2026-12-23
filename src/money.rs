@@ -174,19 +174,24 @@ impl Decimal {
         }
     }
 
-    pub fn checked_add(self, other: Self) -> Result<Self, String> {
+    fn align(self, other: Self) -> (i128, i128, u8) {
         let scale = self.scale.max(other.scale);
-        let a = self.rescale(scale, RoundingMode::Truncate).units;
-        let b = other.rescale(scale, RoundingMode::Truncate).units;
+        (
+            self.rescale(scale, RoundingMode::Truncate).units,
+            other.rescale(scale, RoundingMode::Truncate).units,
+            scale,
+        )
+    }
+
+    pub fn checked_add(self, other: Self) -> Result<Self, String> {
+        let (a, b, scale) = self.align(other);
         a.checked_add(b)
             .map(|units| Self { units, scale })
             .ok_or_else(|| "decimal addition overflow".into())
     }
 
     pub fn checked_sub(self, other: Self) -> Result<Self, String> {
-        let scale = self.scale.max(other.scale);
-        let a = self.rescale(scale, RoundingMode::Truncate).units;
-        let b = other.rescale(scale, RoundingMode::Truncate).units;
+        let (a, b, scale) = self.align(other);
         a.checked_sub(b)
             .map(|units| Self { units, scale })
             .ok_or_else(|| "decimal subtraction overflow".into())

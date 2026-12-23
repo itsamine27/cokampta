@@ -10,7 +10,7 @@ use crate::config::{
     validate_sage_header, write_atomic_bytes,
 };
 use crate::model::InvoiceExtraction;
-use crate::money::{Decimal, RoundingMode};
+use crate::money::Decimal;
 use crate::sha256::sha256_hex;
 
 pub const PNM_LINE_WIDTH: usize = 138;
@@ -173,6 +173,9 @@ pub struct ExportResult {
     pub status: ExportStatus,
     pub attempt_id: String,
     pub pnm_text: Option<String>,
+    /// Exact encoded bytes written to disk and hashed into `pnm_sha256`.
+    #[serde(skip)]
+    pub pnm_bytes: Option<Vec<u8>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pnm_bytes_len: Option<usize>,
     pub pnm_sha256: Option<String>,
@@ -267,21 +270,12 @@ pub fn export_pnm(req: &ExportRequest) -> ExportResult {
         );
     }
 
-    let g1_outcome = if !g1_errors.is_empty() {
-        GateOutcome::Failed
-    } else if !g1_warnings.is_empty() {
-        GateOutcome::Warning
-    } else {
-        GateOutcome::Passed
-    };
-    let mut g1_messages = g1_errors.clone();
-    g1_messages.extend(g1_warnings.clone());
-    warnings.extend(g1_warnings);
-    gate_results.push(GateResult {
-        gate: GateName::SchemaAndVerification,
-        outcome: g1_outcome,
-        messages: g1_messages,
-    });
+    gate_results.push(finish_gate(
+        GateName::SchemaAndVerification,
+        g1_errors,
+        g1_warnings,
+        &mut warnings,
+    ));
 
     // -------------------------------------------------------------------------
     // Gate 2: Duplicate / matricule / overrides
@@ -307,10 +301,7 @@ pub fn export_pnm(req: &ExportRequest) -> ExportResult {
         .map(String::from)
         .collect();
 
-    let duplicate_override = req
-        .approvals
-        .iter()
-        .find(|a| a.scope == "duplicate_matricule" && !a.approved_by.trim().is_empty() && !a.reason.trim().is_empty());
+    let duplicate_override = find_valid_approval(&req.approvals, "duplicate_matricule");
 
     let dossier_selection_state = if !duplicate_headers.is_empty() {
         g2_errors.push(format!(
@@ -406,21 +397,12 @@ pub fn export_pnm(req: &ExportRequest) -> ExportResult {
         }
     };
 
-    let g2_outcome = if !g2_errors.is_empty() {
-        GateOutcome::Failed
-    } else if !g2_warnings.is_empty() {
-        GateOutcome::Warning
-    } else {
-        GateOutcome::Passed
-    };
-    let mut g2_messages = g2_errors;
-    g2_messages.extend(g2_warnings.clone());
-    warnings.extend(g2_warnings);
-    gate_results.push(GateResult {
-        gate: GateName::IdentityAndMatricule,
-        outcome: g2_outcome,
-        messages: g2_messages,
-    });
+    gate_results.push(finish_gate(
+        GateName::IdentityAndMatricule,
+        g2_errors,
+        g2_warnings,
+        &mut warnings,
+    ));
 
     // -------------------------------------------------------------------------
     // Gate 3: Accounting balance, controls, X/E consistency, zero-line handling
@@ -551,7 +533,7 @@ pub fn export_pnm(req: &ExportRequest) -> ExportResult {
         timbre_amount = Some(Decimal::ZERO);
     }
 
-    // If dossier/manual override disagrees with OCR timbre, flag for review/approval.
+    // If dossier/manual override disagrees with OCR timbre, flag for review and require approval.
     if matches!(
         timbre_source,
         TimbreSource::DossierOverride | TimbreSource::ManualOverride
@@ -563,6 +545,22 @@ pub fn export_pnm(req: &ExportRequest) -> ExportResult {
             chosen.to_canonical_string(profile.fraction_digits, req.dossier.rounding_mode),
             ocr_val.to_canonical_string(profile.fraction_digits, req.dossier.rounding_mode),
         ));
+        let has_reason = match timbre_source {
+            TimbreSource::ManualOverride => req
+                .manual_stamp_reason
+                .as_deref()
+                .is_some_and(|r| !r.trim().is_empty()),
+            TimbreSource::DossierOverride => req
+                .dossier
+                .stamp_policy
+                .override_reason
+                .as_deref()
+                .is_some_and(|r| !r.trim().is_empty()),
+            _ => false,
+        };
+        if !has_reason {
+            pending_approvals_needed.push("ocr_timbre_mismatch".into());
+        }
     }
 
     // Resolve accounts (expense/fallback, VAT 19/13/7, 401/411 collective, stamp duty).
@@ -729,9 +727,18 @@ pub fn export_pnm(req: &ExportRequest) -> ExportResult {
         let aux_acc = req
             .auxiliary_account
             .as_deref()
-            .unwrap_or("")
-            .trim()
-            .to_string();
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or_else(|| {
+                let supplier_key = normalize_matricule(supplier_raw);
+                req.dossier
+                    .auxiliary_policy
+                    .mappings
+                    .get(&supplier_key)
+                    .cloned()
+            })
+            .unwrap_or_default();
 
         if use_xe {
             if aux_acc.is_empty() {
@@ -778,7 +785,10 @@ pub fn export_pnm(req: &ExportRequest) -> ExportResult {
                 ));
             }
         } else {
-            let acct_type = if !aux_acc.is_empty() && req.dossier.auxiliary_policy.enabled {
+            let acct_type = if !aux_acc.is_empty()
+                && req.dossier.auxiliary_policy.enabled
+                && req.dossier.auxiliary_policy.verified_xe_import
+            {
                 'X'
             } else {
                 'G'
@@ -820,31 +830,19 @@ pub fn export_pnm(req: &ExportRequest) -> ExportResult {
         ));
     }
 
-    let g3_outcome = if !g3_errors.is_empty() {
-        GateOutcome::Failed
-    } else if !g3_warnings.is_empty() {
-        GateOutcome::Warning
-    } else {
-        GateOutcome::Passed
-    };
-    let mut g3_messages = g3_errors;
-    g3_messages.extend(g3_warnings.clone());
-    warnings.extend(g3_warnings);
-    gate_results.push(GateResult {
-        gate: GateName::AccountingBalanceAndControl,
-        outcome: g3_outcome,
-        messages: g3_messages,
-    });
+    gate_results.push(finish_gate(
+        GateName::AccountingBalanceAndControl,
+        g3_errors,
+        g3_warnings,
+        &mut warnings,
+    ));
 
     // -------------------------------------------------------------------------
     // Gate 4: Accountant approval
     // -------------------------------------------------------------------------
     let mut g4_errors = Vec::new();
     for needed in &pending_approvals_needed {
-        let satisfied = req.approvals.iter().any(|a| {
-            a.scope == *needed && !a.approved_by.trim().is_empty() && !a.reason.trim().is_empty()
-        });
-        if !satisfied {
+        if find_valid_approval(&req.approvals, needed).is_none() {
             g4_errors.push(format!(
                 "missing explicit accountant approval for '{needed}'"
             ));
@@ -966,6 +964,11 @@ pub fn export_pnm(req: &ExportRequest) -> ExportResult {
         } else {
             rendered_pnm
         },
+        pnm_bytes: if status == ExportStatus::Blocked {
+            None
+        } else {
+            rendered_bytes
+        },
         pnm_bytes_len: if status == ExportStatus::Blocked {
             None
         } else {
@@ -987,7 +990,11 @@ pub fn write_export_artifacts(
     result: &ExportResult,
     output_dir: &Path,
 ) -> Result<WrittenArtifacts, String> {
-    let pnm_path = if let Some(ref text) = result.pnm_text {
+    let pnm_path = if let Some(ref bytes) = result.pnm_bytes {
+        let path = output_dir.join(format!("{}.pnm", result.attempt_id));
+        write_atomic_bytes(&path, bytes)?;
+        Some(path)
+    } else if let Some(ref text) = result.pnm_text {
         let path = output_dir.join(format!("{}.pnm", result.attempt_id));
         write_atomic_bytes(&path, text.as_bytes())?;
         Some(path)
@@ -1023,7 +1030,12 @@ fn resolve_piece_type(req: &ExportRequest) -> VoucherKind {
     if let Some(&kind) = req.dossier.piece_overrides.get(&key) {
         return kind;
     }
-    req.voucher_kind
+    match req.voucher_kind {
+        VoucherKind::FC => req.cabinet.sale_defaults.invoice_piece_type,
+        VoucherKind::AC => req.cabinet.sale_defaults.credit_note_piece_type,
+        VoucherKind::FF => req.cabinet.purchase_defaults.invoice_piece_type,
+        VoucherKind::AF => req.cabinet.purchase_defaults.credit_note_piece_type,
+    }
 }
 
 enum RuleLookup<'a> {
@@ -1173,7 +1185,7 @@ fn render_pnm_138(
             20,
             profile.fraction_digits,
             profile.decimal_separator,
-            RoundingMode::HalfUp,
+            dossier.rounding_mode,
             profile.sign_format,
             profile.padding_format,
         )?;
@@ -1233,10 +1245,56 @@ fn next_attempt_id() -> String {
     format!("pnm-{ts}-{seq}")
 }
 
+fn find_valid_approval<'a>(approvals: &'a [ApprovalRecord], scope: &str) -> Option<&'a ApprovalRecord> {
+    approvals
+        .iter()
+        .find(|a| a.scope == scope && !a.approved_by.trim().is_empty() && !a.reason.trim().is_empty())
+}
+
+fn finish_gate(
+    gate: GateName,
+    errors: Vec<String>,
+    gate_warnings: Vec<String>,
+    all_warnings: &mut Vec<String>,
+) -> GateResult {
+    let outcome = if !errors.is_empty() {
+        GateOutcome::Failed
+    } else if !gate_warnings.is_empty() {
+        GateOutcome::Warning
+    } else {
+        GateOutcome::Passed
+    };
+    let mut messages = errors;
+    messages.extend(gate_warnings.clone());
+    all_warnings.extend(gate_warnings);
+    GateResult {
+        gate,
+        outcome,
+        messages,
+    }
+}
+
 fn now_utc_iso() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    format!("unix:{secs}")
+    let days = (secs / 86_400) as i64;
+    let sod = secs % 86_400;
+    let hour = sod / 3_600;
+    let min = (sod % 3_600) / 60;
+    let sec = sod % 60;
+
+    // Howard Hinnant's civil_from_days (UTC Gregorian calendar).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
 }

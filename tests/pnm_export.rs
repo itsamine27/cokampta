@@ -339,6 +339,7 @@ fn ocr_timbre_mismatch_blocks_without_approval_and_override_takes_precedence() {
 
     // Manual override takes highest precedence over OCR timbre and rule.
     req.manual_stamp_override = Some("1.000".into());
+    req.manual_stamp_reason = Some("Confirmed fiscal stamp override".into());
     req.extraction.gross_total = Some("120.000".into());
     let res3 = export_pnm(&req);
     assert_eq!(res3.status, ExportStatus::SandboxOnly);
@@ -425,8 +426,34 @@ fn atomic_artifact_writes_correlate_attempt_and_redact_pii() {
 
     let log_text = std::fs::read_to_string(&written.treatment_log_path).unwrap();
     assert!(log_text.contains("test-attempt-001"));
+    assert!(res.treatment_log.timestamp_utc.ends_with('Z'));
+    assert_eq!(res.treatment_log.timestamp_utc.len(), 20);
     assert!(!log_text.contains("9876543/B/M/000"), "full supplier matricule must be redacted");
     assert!(!log_text.contains("Fournisseur Sanitized SARL"), "full supplier name must be redacted");
+}
+
+#[test]
+fn non_ascii_windows_1252_writes_exact_138_encoded_bytes_and_matching_sha256() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut req = base_request();
+    req.attempt_id = Some("cp1252-attempt".into());
+    req.dossier.sage_header_name = "SOCIÉTÉ ALPHA".into();
+    req.extraction.supplier_name = Some("Café €uro".into());
+
+    let res = export_pnm(&req);
+    assert_eq!(res.status, ExportStatus::SandboxOnly);
+    let written = write_export_artifacts(&res, dir.path()).unwrap();
+    let disk_bytes = std::fs::read(written.pnm_path.unwrap()).unwrap();
+
+    // Exact SHA-256 match between treatment log and actual bytes on disk.
+    assert_eq!(sha256_hex(&disk_bytes), res.pnm_sha256.unwrap());
+    // Windows-1252 single-byte encoding for 'É' (0xC9) and 'é' (0xE9), not 2-byte UTF-8.
+    assert!(disk_bytes.contains(&0xC9));
+    assert!(disk_bytes.contains(&0xE9));
+    for line in disk_bytes.split(|&b| b == b'\n').skip(1).filter(|l| !l.is_empty()) {
+        let stripped = line.strip_suffix(b"\r").unwrap_or(line);
+        assert_eq!(stripped.len(), 138, "encoded line must be exactly 138 bytes");
+    }
 }
 
 #[test]
