@@ -1,6 +1,6 @@
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Multipart},
+    extract::{DefaultBodyLimit, Multipart, Path, State},
     http::StatusCode,
     response::{Html, IntoResponse},
     routing::{get, post},
@@ -10,17 +10,27 @@ use tempfile::tempdir;
 use tokio::process::Command;
 
 use crate::{
+    config::{CabinetSpec, CompanyDossier, ConfigStore, StoreError},
     model::ApiError,
     ollama::{call_ollama, encode_image},
     pnm::{ExportRequest, ExportStatus, export_pnm},
 };
 
 pub fn router() -> Router {
+    router_with_store(ConfigStore::default_app_data())
+}
+
+pub fn router_with_store(store: ConfigStore) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/api/extract", post(extract))
         .route("/api/schema", get(schema))
+        .route("/api/config/status", get(config_status))
+        .route("/api/cabinet", get(get_cabinet).put(put_cabinet))
+        .route("/api/dossiers", get(list_dossiers).post(create_dossier))
+        .route("/api/dossiers/:id", get(get_dossier).put(update_dossier))
         .route("/api/pnm/export", post(pnm_export))
+        .with_state(store)
         .layer(DefaultBodyLimit::max(50 * 1024 * 1024))
 }
 
@@ -53,6 +63,81 @@ async fn schema() -> Json<serde_json::Value> {
         },
         "invoiceLines": "Not extracted"
     }))
+}
+
+fn store_error_response(err: StoreError) -> axum::response::Response {
+    let status = match &err {
+        StoreError::NotFound(_) => StatusCode::NOT_FOUND,
+        StoreError::Conflict(_) => StatusCode::CONFLICT,
+        StoreError::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        StoreError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (
+        status,
+        Json(ApiError {
+            error: err.to_string(),
+        }),
+    )
+        .into_response()
+}
+
+async fn config_status(State(store): State<ConfigStore>) -> Json<serde_json::Value> {
+    Json(serde_json::to_value(store.status()).unwrap_or_default())
+}
+
+async fn get_cabinet(State(store): State<ConfigStore>) -> impl IntoResponse {
+    match store.load_cabinet() {
+        Ok(cabinet) => (StatusCode::OK, Json(cabinet)).into_response(),
+        Err(err) => store_error_response(err),
+    }
+}
+
+async fn put_cabinet(
+    State(store): State<ConfigStore>,
+    Json(cabinet): Json<CabinetSpec>,
+) -> impl IntoResponse {
+    match store.save_cabinet(&cabinet) {
+        Ok(()) => (StatusCode::OK, Json(cabinet)).into_response(),
+        Err(err) => store_error_response(err),
+    }
+}
+
+async fn list_dossiers(State(store): State<ConfigStore>) -> impl IntoResponse {
+    match store.list_dossiers() {
+        Ok(dossiers) => (StatusCode::OK, Json(dossiers)).into_response(),
+        Err(err) => store_error_response(err),
+    }
+}
+
+async fn create_dossier(
+    State(store): State<ConfigStore>,
+    Json(dossier): Json<CompanyDossier>,
+) -> impl IntoResponse {
+    match store.create_dossier(&dossier) {
+        Ok(()) => (StatusCode::CREATED, Json(dossier)).into_response(),
+        Err(err) => store_error_response(err),
+    }
+}
+
+async fn get_dossier(
+    State(store): State<ConfigStore>,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    match store.get_dossier(&id) {
+        Ok(dossier) => (StatusCode::OK, Json(dossier)).into_response(),
+        Err(err) => store_error_response(err),
+    }
+}
+
+async fn update_dossier(
+    State(store): State<ConfigStore>,
+    Path(id): Path<String>,
+    Json(dossier): Json<CompanyDossier>,
+) -> impl IntoResponse {
+    match store.update_dossier(&id, &dossier) {
+        Ok(()) => (StatusCode::OK, Json(dossier)).into_response(),
+        Err(err) => store_error_response(err),
+    }
 }
 
 async fn pnm_export(Json(req): Json<ExportRequest>) -> impl IntoResponse {

@@ -503,3 +503,283 @@ pub fn find_duplicate_headers<'a>(dossiers: &'a [CompanyDossier], target: &Compa
         .map(|d| d.dossier_id.as_str())
         .collect()
 }
+
+/// Validates a `CabinetSpec` schema version and required identifiers.
+pub fn validate_cabinet(cabinet: &CabinetSpec) -> Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+    if cabinet.schema_version != CURRENT_SCHEMA_VERSION {
+        errors.push(format!(
+            "unsupported cabinet schema_version {} (expected {CURRENT_SCHEMA_VERSION})",
+            cabinet.schema_version
+        ));
+    }
+    if cabinet.cabinet_id.trim().is_empty() {
+        errors.push("cabinet_id must not be empty".into());
+    }
+    if cabinet.cabinet_name.trim().is_empty() {
+        errors.push("cabinet_name must not be empty".into());
+    }
+    if cabinet.sale_defaults.journal_code.trim().is_empty() {
+        errors.push("sale_defaults.journal_code must not be empty".into());
+    }
+    if cabinet.purchase_defaults.journal_code.trim().is_empty() {
+        errors.push("purchase_defaults.journal_code must not be empty".into());
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+/// Validates a `CompanyDossier` independently and against existing dossiers for uniqueness.
+pub fn validate_dossier(
+    dossier: &CompanyDossier,
+    existing: &[CompanyDossier],
+) -> Result<(), Vec<String>> {
+    let mut errors = Vec::new();
+    if dossier.schema_version != CURRENT_SCHEMA_VERSION {
+        errors.push(format!(
+            "unsupported dossier schema_version {} (expected {CURRENT_SCHEMA_VERSION})",
+            dossier.schema_version
+        ));
+    }
+    if !is_safe_id(&dossier.dossier_id) {
+        errors.push(
+            "dossier_id must be non-empty ASCII alphanumeric, '-', or '_'".into(),
+        );
+    }
+    if dossier.display_name.trim().is_empty() {
+        errors.push("display_name must not be empty".into());
+    }
+    if let Err(err) = validate_sage_header(
+        &dossier.sage_header_name,
+        dossier.serialization_profile.code_page,
+    ) {
+        errors.push(err);
+    }
+    let norm_mf = normalize_matricule(&dossier.fiscal_matricule);
+    if norm_mf.is_empty() {
+        errors.push("fiscal_matricule must not be empty after normalization".into());
+    }
+    let dup_headers = find_duplicate_headers(existing, dossier);
+    if !dup_headers.is_empty() {
+        errors.push(format!(
+            "duplicate sage_header_name conflicts with dossiers: {}",
+            dup_headers.join(", ")
+        ));
+    }
+    let dup_mfs: Vec<&str> = existing
+        .iter()
+        .filter(|d| d.dossier_id != dossier.dossier_id)
+        .filter(|d| !norm_mf.is_empty() && normalize_matricule(&d.fiscal_matricule) == norm_mf)
+        .map(|d| d.dossier_id.as_str())
+        .collect();
+    if !dup_mfs.is_empty() {
+        errors.push(format!(
+            "duplicate normalized fiscal_matricule conflicts with dossiers: {}",
+            dup_mfs.join(", ")
+        ));
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+fn is_safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigStatus {
+    pub schema_version: u32,
+    pub cabinet_loaded: bool,
+    pub cabinet_id: Option<String>,
+    pub dossier_count: usize,
+    pub any_verified_138_profile: bool,
+    pub pnm_capability: String,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StoreError {
+    NotFound(String),
+    Conflict(String),
+    Validation(Vec<String>),
+    Io(String),
+}
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StoreError::NotFound(msg) | StoreError::Conflict(msg) | StoreError::Io(msg) => {
+                f.write_str(msg)
+            }
+            StoreError::Validation(errs) => f.write_str(&errs.join("; ")),
+        }
+    }
+}
+
+/// File-backed JSON store under an OS application-data directory (or isolated test directory).
+#[derive(Debug, Clone)]
+pub struct ConfigStore {
+    root: PathBuf,
+}
+
+impl ConfigStore {
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    pub fn default_app_data() -> Self {
+        Self::new(app_data_dir())
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn cabinet_path(&self) -> PathBuf {
+        self.root.join("cabinet.json")
+    }
+
+    fn dossiers_dir(&self) -> PathBuf {
+        self.root.join("dossiers")
+    }
+
+    fn dossier_path(&self, id: &str) -> Result<PathBuf, StoreError> {
+        if !is_safe_id(id) {
+            return Err(StoreError::Validation(vec![
+                "dossier_id must be non-empty ASCII alphanumeric, '-', or '_'".into(),
+            ]));
+        }
+        Ok(self.dossiers_dir().join(format!("{id}.json")))
+    }
+
+    pub fn load_cabinet(&self) -> Result<CabinetSpec, StoreError> {
+        let path = self.cabinet_path();
+        if !path.exists() {
+            return Err(StoreError::NotFound("cabinet.json not found".into()));
+        }
+        let cabinet: CabinetSpec = load_json(&path).map_err(StoreError::Io)?;
+        validate_cabinet(&cabinet).map_err(StoreError::Validation)?;
+        Ok(cabinet)
+    }
+
+    pub fn save_cabinet(&self, cabinet: &CabinetSpec) -> Result<(), StoreError> {
+        validate_cabinet(cabinet).map_err(StoreError::Validation)?;
+        save_json_atomic(&self.cabinet_path(), cabinet).map_err(StoreError::Io)
+    }
+
+    pub fn list_dossiers(&self) -> Result<Vec<CompanyDossier>, StoreError> {
+        let dir = self.dossiers_dir();
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut dossiers = Vec::new();
+        let entries = std::fs::read_dir(&dir)
+            .map_err(|e| StoreError::Io(format!("failed to read {}: {e}", dir.display())))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| StoreError::Io(e.to_string()))?;
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                let d: CompanyDossier = load_json(&path).map_err(StoreError::Io)?;
+                dossiers.push(d);
+            }
+        }
+        dossiers.sort_by(|a, b| a.dossier_id.cmp(&b.dossier_id));
+        Ok(dossiers)
+    }
+
+    pub fn get_dossier(&self, id: &str) -> Result<CompanyDossier, StoreError> {
+        let path = self.dossier_path(id)?;
+        if !path.exists() {
+            return Err(StoreError::NotFound(format!("dossier '{id}' not found")));
+        }
+        let dossier: CompanyDossier = load_json(&path).map_err(StoreError::Io)?;
+        Ok(dossier)
+    }
+
+    pub fn create_dossier(&self, dossier: &CompanyDossier) -> Result<(), StoreError> {
+        let path = self.dossier_path(&dossier.dossier_id)?;
+        if path.exists() {
+            return Err(StoreError::Conflict(format!(
+                "dossier '{}' already exists",
+                dossier.dossier_id
+            )));
+        }
+        let existing = self.list_dossiers()?;
+        validate_dossier(dossier, &existing).map_err(StoreError::Validation)?;
+        save_json_atomic(&path, dossier).map_err(StoreError::Io)
+    }
+
+    pub fn update_dossier(&self, id: &str, dossier: &CompanyDossier) -> Result<(), StoreError> {
+        if id != dossier.dossier_id {
+            return Err(StoreError::Validation(vec![format!(
+                "path dossier_id '{id}' does not match body dossier_id '{}'",
+                dossier.dossier_id
+            )]));
+        }
+        let path = self.dossier_path(id)?;
+        if !path.exists() {
+            return Err(StoreError::NotFound(format!("dossier '{id}' not found")));
+        }
+        let existing = self.list_dossiers()?;
+        validate_dossier(dossier, &existing).map_err(StoreError::Validation)?;
+        save_json_atomic(&path, dossier).map_err(StoreError::Io)
+    }
+
+    pub fn status(&self) -> ConfigStatus {
+        let mut warnings = Vec::new();
+        let (cabinet_loaded, cabinet_id) = match self.load_cabinet() {
+            Ok(c) => (true, Some(c.cabinet_id)),
+            Err(StoreError::NotFound(_)) => {
+                warnings.push("cabinet specification not configured yet".into());
+                (false, None)
+            }
+            Err(err) => {
+                warnings.push(format!("cabinet validation error: {err}"));
+                (false, None)
+            }
+        };
+
+        let dossiers = match self.list_dossiers() {
+            Ok(list) => list,
+            Err(err) => {
+                warnings.push(format!("failed to load dossiers: {err}"));
+                Vec::new()
+            }
+        };
+
+        let any_verified_138_profile = dossiers
+            .iter()
+            .any(|d| d.serialization_profile.verified_138_profile);
+        if !any_verified_138_profile {
+            warnings.push(
+                "no verified 138-character Tunisia profile; export is restricted to sandbox_only".into(),
+            );
+        }
+
+        let pnm_capability = if any_verified_138_profile && cabinet_loaded {
+            "ready_to_import_possible"
+        } else {
+            "sandbox_only"
+        }
+        .to_string();
+
+        ConfigStatus {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            cabinet_loaded,
+            cabinet_id,
+            dossier_count: dossiers.len(),
+            any_verified_138_profile,
+            pnm_capability,
+            warnings,
+        }
+    }
+}

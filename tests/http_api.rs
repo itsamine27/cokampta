@@ -2,13 +2,13 @@ use std::collections::BTreeMap;
 
 use axum::http::StatusCode;
 use coKampta::config::{
-    CURRENT_SCHEMA_VERSION, CabinetSpec, CollectiveAccounts, CompanyDossier, Direction,
-    SerializationProfile, VatAccounts, VoucherKind,
+    CURRENT_SCHEMA_VERSION, CabinetSpec, CollectiveAccounts, CompanyDossier, ConfigStore,
+    Direction, SerializationProfile, VatAccounts, VoucherKind,
 };
 use coKampta::model::{InvoiceExtraction, VatLine};
 use coKampta::money::RoundingMode;
 use coKampta::pnm::{ExportRequest, ExportStatus};
-use coKampta::process::router;
+use coKampta::process::{router, router_with_store};
 use tokio::net::TcpListener;
 
 fn sample_request() -> ExportRequest {
@@ -126,4 +126,100 @@ async fn schema_and_pnm_export_endpoints_expose_status_and_diagnostics() {
     assert_eq!(bad_res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let bad_body: serde_json::Value = bad_res.json().await.unwrap();
     assert_eq!(bad_body["status"], serde_json::to_value(ExportStatus::Blocked).unwrap());
+}
+
+#[tokio::test]
+async fn config_cabinet_dossier_and_ui_routes_work_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::new(dir.path().to_path_buf());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router_with_store(store)).await.unwrap();
+    });
+
+    let client = reqwest::Client::new();
+
+    // UI explicitly displays sandbox_only status
+    let html = client
+        .get(format!("http://{addr}/"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains("sandbox_only"));
+
+    // Status before setup
+    let status: serde_json::Value = client
+        .get(format!("http://{addr}/api/config/status"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["pnm_capability"], "sandbox_only");
+    assert_eq!(status["cabinet_loaded"], false);
+
+    // Save and reload cabinet
+    let cabinet = CabinetSpec::default();
+    let put_res = client
+        .put(format!("http://{addr}/api/cabinet"))
+        .json(&cabinet)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_res.status(), StatusCode::OK);
+
+    // Create, list, get, update dossier
+    let mut dossier = sample_request().dossier;
+    let create_res = client
+        .post(format!("http://{addr}/api/dossiers"))
+        .json(&dossier)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_res.status(), StatusCode::CREATED);
+
+    let list: Vec<serde_json::Value> = client
+        .get(format!("http://{addr}/api/dossiers"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list.len(), 1);
+
+    dossier.sage_header_name = "HTTP TEST UPDATED".into();
+    let upd_res = client
+        .put(format!("http://{addr}/api/dossiers/dos_http"))
+        .json(&dossier)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upd_res.status(), StatusCode::OK);
+
+    let fetched: serde_json::Value = client
+        .get(format!("http://{addr}/api/dossiers/dos_http"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fetched["sage_header_name"], "HTTP TEST UPDATED");
+
+    // Reject invalid header via API
+    dossier.dossier_id = "dos_bad".into();
+    dossier.sage_header_name = "BAD\r\nHDR".into();
+    let bad_create = client
+        .post(format!("http://{addr}/api/dossiers"))
+        .json(&dossier)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_create.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }

@@ -16,7 +16,7 @@
 </head>
 <body>
   <h1>Tunisian invoice extraction prototype</h1>
-  <p class="warning">PNM generation is disabled. Invoice line items are not extracted.</p>
+  <p id="pnm-status" class="warning">PNM status: sandbox_only (unverified 138-character Tunisia profile; ready_to_import disabled). Invoice line items are not extracted.</p>
   <div class="grid">
     <section class="card">
       <h2>Source</h2>
@@ -34,6 +34,15 @@
   const run=document.querySelector('#run');
   const statusEl=document.querySelector('#status');
   const output=document.querySelector('#output');
+  const pnmStatus=document.querySelector('#pnm-status');
+
+  fetch('/api/config/status')
+    .then(r=>r.json())
+    .then(s=>{
+      const mode=s.pnm_capability||'sandbox_only';
+      pnmStatus.textContent=`PNM status: ${mode} (cabinet_loaded=${Boolean(s.cabinet_loaded)}, dossiers=${s.dossier_count??0}, verified_138=${Boolean(s.any_verified_138_profile)}). Invoice line items are not extracted.`;
+    })
+    .catch(()=>{});
 
   run.onclick=async()=>{
     if(!file.files[0]){statusEl.textContent='Choose a PDF or image.';return}
