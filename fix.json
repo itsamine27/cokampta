@@ -1,0 +1,34 @@
+{
+  "documentType": "invoice",
+  "documentNumber": "404110",
+  "documentDate": "17/10/2024",
+  "dueDate": null,
+  "currency": "TND",
+  "supplierName": "MYTEK INFORMATIQUE",
+  "supplierMatriculeFiscal": "1184751K/B/E/002",
+  "netTotal": "1 410,202",
+  "vatTotal": "112,298",
+  "stampDuty": "1,000",
+  "grossTotal": "1 523,500",
+  "vatBreakdown": [
+    {
+      "rate": "19",
+      "base": "113,193",
+      "amount": "21,507"
+    },
+    {
+      "rate": "7",
+      "base": "1 297,009",
+      "amount": "90,791"
+    }
+  ],
+  "source": {
+    "pages": [
+      {
+        "page": 1,
+        "note": "corrected by arithmetic, check against paper"
+      }
+    ]
+  },
+  "warnings": []
+}

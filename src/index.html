@@ -10,7 +10,9 @@
     .card{border:1px solid #ccd4e0;border-radius:.5rem;padding:1rem}
     pre{white-space:pre-wrap;overflow:auto;max-height:70vh}
     button{padding:.6rem 1rem}
+    label{display:inline-block;margin-right:.75rem;margin-bottom:.5rem}
     .warning{color:#8a4b08}
+    .spacer{margin-top:1.5rem}
     @media(max-width:800px){.grid{grid-template-columns:1fr}}
   </style>
 </head>
@@ -29,12 +31,42 @@
       <pre id="output">{}</pre>
     </section>
   </div>
+  <section class="card spacer">
+    <h2>PNM 138 Sandbox Preview / Export</h2>
+    <p class="warning">Unverified sandbox workflow: Sage 100 Tunisia v12 compatibility is not claimed until a sanitized 138-char fixture, dossier master data, and official legal references are verified.</p>
+    <p>
+      <label>Dossier
+        <select id="dossier-id"><option value="">(no dossiers configured)</option></select>
+      </label>
+      <label>Voucher
+        <select id="voucher-kind">
+          <option value="FF">FF (Purchase invoice)</option>
+          <option value="AF">AF (Purchase credit note)</option>
+          <option value="FC">FC (Sale invoice)</option>
+          <option value="AC">AC (Sale credit note)</option>
+        </select>
+      </label>
+      <label>Source ref
+        <input id="source-ref" type="text" placeholder="invoice.pdf">
+      </label>
+      <button id="export-pnm">Run Sandbox Export</button>
+    </p>
+    <div id="export-status"></div>
+    <pre id="export-output"></pre>
+  </section>
   <script>
   const file=document.querySelector('#file');
   const run=document.querySelector('#run');
   const statusEl=document.querySelector('#status');
   const output=document.querySelector('#output');
   const pnmStatus=document.querySelector('#pnm-status');
+  const dossierSelect=document.querySelector('#dossier-id');
+  const voucherSelect=document.querySelector('#voucher-kind');
+  const sourceRefInput=document.querySelector('#source-ref');
+  const exportBtn=document.querySelector('#export-pnm');
+  const exportStatusEl=document.querySelector('#export-status');
+  const exportOutput=document.querySelector('#export-output');
+  let lastExtraction=null;
 
   fetch('/api/config/status')
     .then(r=>r.json())
@@ -45,18 +77,71 @@
     })
     .catch(()=>{});
 
+  fetch('/api/dossiers')
+    .then(r=>r.ok?r.json():[])
+    .then(list=>{
+      if(!Array.isArray(list)||!list.length)return;
+      dossierSelect.innerHTML='';
+      for(const d of list){
+        const opt=document.createElement('option');
+        opt.value=d.dossier_id;
+        opt.textContent=`${d.dossier_id} — ${d.display_name}`;
+        dossierSelect.appendChild(opt);
+      }
+    })
+    .catch(()=>{});
+
   run.onclick=async()=>{
     if(!file.files[0]){statusEl.textContent='Choose a PDF or image.';return}
     const form=new FormData();
     form.append('file',file.files[0]);
+    if(!sourceRefInput.value)sourceRefInput.value=file.files[0].name;
     statusEl.textContent='Processing locally...';
     output.textContent='';
     try{
       const response=await fetch('/api/extract',{method:'POST',body:form});
       const data=await response.json();
+      if(response.ok)lastExtraction=data;
       output.textContent=JSON.stringify(data,null,2);
       statusEl.textContent=response.ok?'Extraction complete':'Extraction failed';
     }catch(error){statusEl.textContent='Request failed: '+error}
+  };
+
+  exportBtn.onclick=async()=>{
+    const dossierId=dossierSelect.value;
+    if(!dossierId){exportStatusEl.textContent='Configure and select a dossier first.';return}
+    let extraction=lastExtraction;
+    if(!extraction){
+      try{extraction=JSON.parse(output.textContent||'{}')}catch{
+        exportStatusEl.textContent='Extraction JSON is invalid.';return;
+      }
+    }
+    const payload={
+      dossier_id:dossierId,
+      voucher_kind:voucherSelect.value,
+      extraction,
+      source_reference:sourceRefInput.value||'ui-upload'
+    };
+    exportStatusEl.textContent='Running export gates...';
+    exportOutput.textContent='';
+    try{
+      const response=await fetch('/api/pnm/export',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(payload)
+      });
+      const data=await response.json();
+      exportStatusEl.textContent=`Export status: ${data.status||'error'} (HTTP ${response.status})`;
+      const preview=data.pnm_text?`\n--- PNM Preview ---\n${data.pnm_text}`:'';
+      exportOutput.textContent=JSON.stringify({
+        status:data.status,
+        attempt_id:data.attempt_id,
+        artifacts:data.artifacts,
+        warnings:data.treatment_log?.warnings,
+        gates:data.treatment_log?.gate_results,
+        error:data.error
+      },null,2)+preview;
+    }catch(error){exportStatusEl.textContent='Export request failed: '+error}
   };
   </script>
 </body>

@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "dossier_id": "mycompany",
+  "display_name": "mytek",
+  "sage_header_name": "MYT",
+  "fiscal_matricule": "1645766/A",
+  "pinned_rule_set_version": null,
+  "pinned_effective_date": null,
+  "vat_accounts": {
+    "deductible_19": "43662",
+    "deductible_13": "43663",
+    "deductible_7": "43664",
+    "collected_19": "43671",
+    "collected_13": "43672",
+    "collected_7": "43673"
+  },
+  "collective_accounts": {
+    "supplier_401": "401000",
+    "customer_411": "411000"
+  },
+  "stamp_duty_account": "665400",
+  "expense_accounts": {
+    "purchase:FF": "607000",
+    "purchase:AF": "607000",
+    "sale:FC": "707000",
+    "sale:AC": "707000"
+  },
+  "rounding_mode": "half_up"
+}

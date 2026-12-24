@@ -610,11 +610,19 @@ pub fn validate_dossier(
     }
 }
 
-fn is_safe_id(id: &str) -> bool {
+pub fn is_safe_id(id: &str) -> bool {
     !id.is_empty()
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportStatus {
+    Blocked,
+    SandboxOnly,
+    ReadyToImport,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -624,7 +632,7 @@ pub struct ConfigStatus {
     pub cabinet_id: Option<String>,
     pub dossier_count: usize,
     pub any_verified_138_profile: bool,
-    pub pnm_capability: String,
+    pub pnm_capability: ExportStatus,
     pub warnings: Vec<String>,
 }
 
@@ -672,6 +680,11 @@ impl ConfigStore {
 
     fn dossiers_dir(&self) -> PathBuf {
         self.root.join("dossiers")
+    }
+
+    /// Directory where correlated `.pnm` and `.treatment.json` export artifacts are persisted.
+    pub fn exports_dir(&self) -> PathBuf {
+        self.root.join("exports")
     }
 
     fn dossier_path(&self, id: &str) -> Result<PathBuf, StoreError> {
@@ -756,6 +769,13 @@ impl ConfigStore {
         save_json_atomic(&path, dossier).map_err(StoreError::Io)
     }
 
+    /// Reports capability based on **stored configuration state** only (whether
+    /// `cabinet.json` and `dossiers/*.json` load and validate, and whether any stored dossier
+    /// has `verified_138_profile == true`).
+    ///
+    /// This does **not** run a voucher dry-run through `export_pnm`: per-voucher checks
+    /// (matricule matching, balance, timbre rules, approvals, 138-byte encoding) run only
+    /// during `export_pnm`.
     pub fn status(&self) -> ConfigStatus {
         let mut warnings = Vec::new();
         let mut has_error = false;
@@ -791,13 +811,12 @@ impl ConfigStore {
         }
 
         let pnm_capability = if has_error {
-            "blocked"
+            ExportStatus::Blocked
         } else if any_verified_138_profile && cabinet_loaded {
-            "ready_to_import"
+            ExportStatus::ReadyToImport
         } else {
-            "sandbox_only"
-        }
-        .to_string();
+            ExportStatus::SandboxOnly
+        };
 
         ConfigStatus {
             schema_version: CURRENT_SCHEMA_VERSION,

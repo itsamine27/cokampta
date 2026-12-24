@@ -4,10 +4,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use crate::config::ExportStatus;
+
 use crate::config::{
     CURRENT_SCHEMA_VERSION, CabinetSpec, CompanyDossier, Direction, EntryType, RuleStatus,
-    TunisiaRule, VoucherKind, find_duplicate_headers, levenshtein, normalize_matricule,
-    validate_sage_header, write_atomic_bytes,
+    TunisiaRule, VoucherKind, find_duplicate_headers, is_safe_id, levenshtein,
+    normalize_matricule, validate_sage_header, write_atomic_bytes,
 };
 use crate::model::InvoiceExtraction;
 use crate::money::Decimal;
@@ -15,14 +17,6 @@ use crate::sha256::sha256_hex;
 
 pub const PNM_LINE_WIDTH: usize = 138;
 static ATTEMPT_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExportStatus {
-    Blocked,
-    SandboxOnly,
-    ReadyToImport,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -647,7 +641,21 @@ pub fn export_pnm(req: &ExportRequest) -> ExportResult {
         });
     };
 
-    if let (Some(net), Some(exp_acc)) = (net_total, &expense_account) {
+    // The extracted data keeps the printed HT; only the accounting line is adjusted.
+    let line_net = net_total.map(|net| {
+        let stamp = timbre_amount.unwrap_or(Decimal::ZERO);
+        let ht = net_without_stamp(net, stamp, &req.extraction.vat_breakdown);
+        if !ht.eq_value(net) {
+            g3_warnings.push(format!(
+                "printed HT {} includes the stamp duty: booked {} on the HT account",
+                net.to_canonical_string(scale, rounding),
+                ht.to_canonical_string(scale, rounding),
+            ));
+        }
+        ht
+    });
+
+    if let (Some(net), Some(exp_acc)) = (line_net, &expense_account) {
         push_if_nonzero(
             &mut movement_lines,
             exp_acc,
@@ -990,6 +998,13 @@ pub fn write_export_artifacts(
     result: &ExportResult,
     output_dir: &Path,
 ) -> Result<WrittenArtifacts, String> {
+    if !is_safe_id(&result.attempt_id) {
+        return Err(format!(
+            "unsafe attempt_id '{}': must be non-empty ASCII alphanumeric, '-', or '_'",
+            result.attempt_id
+        ));
+    }
+
     let pnm_path = if let Some(ref bytes) = result.pnm_bytes {
         let path = output_dir.join(format!("{}.pnm", result.attempt_id));
         write_atomic_bytes(&path, bytes)?;
@@ -1150,6 +1165,28 @@ fn parse_required_decimal(raw: Option<&str>, name: &str, errors: &mut Vec<String
     }
 }
 
+/// Returns the sum of the VAT bases when the numbers prove that the printed HT
+/// includes the stamp duty (HT - stamp == sum of bases); otherwise the HT as is.
+fn net_without_stamp(net: Decimal, stamp: Decimal, lines: &[crate::model::VatLine]) -> Decimal {
+    if stamp.is_zero() || lines.is_empty() {
+        return net;
+    }
+    let mut bases = Decimal::ZERO;
+    for line in lines {
+        let Some(Ok(base)) = line.base.as_deref().map(Decimal::parse) else {
+            return net;
+        };
+        let Ok(sum) = bases.checked_add(base) else {
+            return net;
+        };
+        bases = sum;
+    }
+    match net.checked_sub(stamp) {
+        Ok(ht) if ht.eq_value(bases) => bases,
+        _ => net,
+    }
+}
+
 fn build_label(req: &ExportRequest) -> String {
     let doc_num = req.extraction.document_number.as_deref().unwrap_or("").trim();
     let supplier = req.extraction.supplier_name.as_deref().unwrap_or("").trim();
@@ -1297,4 +1334,20 @@ fn now_utc_iso() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     format!("{y:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::*;
+    use crate::model::VatLine;
+
+    #[test]
+    fn removes_stamp_only_when_the_bases_prove_it() {
+        let d = |v| Decimal::parse(v).unwrap();
+        let line = |b: &str| VatLine { base: Some(b.into()), ..Default::default() };
+        let lines = [line("113,193"), line("1 297,009")];
+        for (printed, booked) in [("1411.202", "1410.202"), ("1410.202", "1410.202"), ("1500", "1500")] {
+            assert!(net_without_stamp(d(printed), d("1"), &lines).eq_value(d(booked)));
+        }
+    }
 }

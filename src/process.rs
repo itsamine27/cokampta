@@ -5,15 +5,21 @@ use axum::{
     response::{Html, IntoResponse},
     routing::{get, post},
 };
+use serde::{Deserialize, Serialize};
 use std::process::Stdio;
 use tempfile::tempdir;
 use tokio::process::Command;
 
 use crate::{
-    config::{CabinetSpec, CompanyDossier, ConfigStatus, ConfigStore, StoreError},
-    model::ApiError,
+    config::{
+        CabinetSpec, CompanyDossier, ConfigStatus, ConfigStore, EntryType, StoreError, VoucherKind,
+    },
+    model::{ApiError, InvoiceExtraction},
     ollama::{call_ollama, encode_image},
-    pnm::{ExportRequest, ExportStatus, export_pnm},
+    pnm::{
+        ApprovalRecord, AuxiliaryScheduleLine, ExportRequest, ExportResult, ExportStatus,
+        WrittenArtifacts, export_pnm, write_export_artifacts,
+    },
 };
 
 pub fn router() -> Router {
@@ -140,14 +146,113 @@ async fn update_dossier(
     }
 }
 
-async fn pnm_export(Json(req): Json<ExportRequest>) -> impl IntoResponse {
+#[derive(Debug, Clone, Deserialize)]
+pub struct PersistedExportRequest {
+    pub dossier_id: String,
+    pub voucher_kind: VoucherKind,
+    pub extraction: InvoiceExtraction,
+    pub source_reference: String,
+    #[serde(default)]
+    pub manual_stamp_override: Option<String>,
+    #[serde(default)]
+    pub manual_stamp_reason: Option<String>,
+    #[serde(default)]
+    pub payment_mode: Option<char>,
+    #[serde(default)]
+    pub entry_type_override: Option<EntryType>,
+    #[serde(default)]
+    pub auxiliary_account: Option<String>,
+    #[serde(default)]
+    pub schedule_lines: Vec<AuxiliaryScheduleLine>,
+    #[serde(default)]
+    pub approvals: Vec<ApprovalRecord>,
+    #[serde(default)]
+    pub attempt_id: Option<String>,
+    #[serde(default)]
+    pub evaluation_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum PnmExportInput {
+    Persisted(PersistedExportRequest),
+    Inline(ExportRequest),
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportHttpResponse {
+    #[serde(flatten)]
+    pub result: ExportResult,
+    pub artifacts: WrittenArtifacts,
+}
+
+fn resolve_persisted_request(
+    store: &ConfigStore,
+    input: PersistedExportRequest,
+) -> Result<ExportRequest, StoreError> {
+    let cabinet = store.load_cabinet()?;
+    let all_dossiers = store.list_dossiers()?;
+    let Some(pos) = all_dossiers
+        .iter()
+        .position(|d| d.dossier_id == input.dossier_id)
+    else {
+        return Err(StoreError::NotFound(format!(
+            "dossier '{}' not found",
+            input.dossier_id
+        )));
+    };
+    let mut known_dossiers = all_dossiers;
+    let dossier = known_dossiers.remove(pos);
+
+    Ok(ExportRequest {
+        cabinet,
+        dossier,
+        known_dossiers,
+        voucher_kind: input.voucher_kind,
+        extraction: input.extraction,
+        source_reference: input.source_reference,
+        manual_stamp_override: input.manual_stamp_override,
+        manual_stamp_reason: input.manual_stamp_reason,
+        payment_mode: input.payment_mode,
+        entry_type_override: input.entry_type_override,
+        auxiliary_account: input.auxiliary_account,
+        schedule_lines: input.schedule_lines,
+        approvals: input.approvals,
+        attempt_id: input.attempt_id,
+        evaluation_date: input.evaluation_date,
+    })
+}
+
+async fn pnm_export(
+    State(store): State<ConfigStore>,
+    Json(input): Json<PnmExportInput>,
+) -> impl IntoResponse {
+    let req = match input {
+        PnmExportInput::Persisted(persisted) => match resolve_persisted_request(&store, persisted) {
+            Ok(req) => req,
+            Err(err) => return store_error_response(err),
+        },
+        PnmExportInput::Inline(req) => req,
+    };
+
     let result = export_pnm(&req);
+    let artifacts = match write_export_artifacts(&result, &store.exports_dir()) {
+        Ok(a) => a,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiError { error: err }),
+            )
+                .into_response();
+        }
+    };
+
     let status_code = if result.status == ExportStatus::Blocked {
         StatusCode::UNPROCESSABLE_ENTITY
     } else {
         StatusCode::OK
     };
-    (status_code, Json(result))
+    (status_code, Json(ExportHttpResponse { result, artifacts })).into_response()
 }
 
 async fn extract(mut multipart: Multipart) -> impl IntoResponse {

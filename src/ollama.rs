@@ -17,7 +17,7 @@ struct OllamaResponse {
     response: String,
 }
 
-const EXTRACTION_PROMPT: &str = r#"Extract this Tunisian invoice or supplier credit note.
+const EXTRACTION_PROMPT: &str = r#"You are transcribing a photographed Tunisian invoice or supplier credit note (French and/or Arabic).
 Return only JSON matching this shape:
 {
   "documentType": null,
@@ -31,12 +31,35 @@ Return only JSON matching this shape:
   "vatTotal": null,
   "stampDuty": null,
   "grossTotal": null,
-  "vatBreakdown": [{"rate": null, "base": null, "amount": null}],
-  "source": {"pages": [{"page": 1, "note": "..." }]},
+  "vatBreakdown": [
+    {"rate": null, "base": null, "amount": null},
+    {"rate": null, "base": null, "amount": null}
+  ],
+  "source": {"pages": [{"page": 1, "note": ""}]},
   "warnings": []
 }
-Do not extract invoice line items. Use null for uncertain values. Preserve displayed numeric strings exactly (including decimal separators).
-Do not invent missing values. Keep stamp duty/retention/withholding raw and in warnings if uncertain."#;
+
+GENERAL
+- Copy only what is printed. Never calculate, guess or complete a number.
+- All values are strings or null. Amounts have digits and separators only: remove "TND", "DT", "DNT".
+- documentDate and dueDate use DD/MM/YYYY.
+- The supplier is the company that issued the invoice, not the client. Take its matricule (MF) from the supplier's block, never the client's.
+- Ignore handwriting, stamps, and any other paper visible around the invoice.
+
+VAT TABLE (columns such as "Base TVA", "Taux", "Montant TVA")
+- Output one vatBreakdown entry per printed row, and only printed rows.
+- Read each row left to right: "base" comes from the Base column, "rate" from the Taux column, "amount" from the Montant column. Do not move a value to another column or row.
+- The base of a row is larger than its amount.
+
+TOTALS
+- vatTotal is the total VAT of all rows, labelled "TVA" or "Total TVA". It is not the amount of the first row.
+- stampDuty is "Timbre" or "Timbre fiscal".
+- grossTotal is the final "TTC" or "Net à payer".
+- netTotal is the printed "TOTAL HT", copied exactly as written.
+
+WARNINGS
+- Only for values that are unreadable, cut off or inconsistent. Never copy legal terms, payment conditions or penalty interest.
+- Use null for anything you cannot read clearly. Do not extract invoice line items."#;
 
 pub fn encode_image(bytes: &[u8]) -> String {
     STANDARD.encode(bytes)

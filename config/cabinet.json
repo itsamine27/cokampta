@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "cabinet_id": "cabinet_demo",
+  "cabinet_name": "Cabinet Demo (exemple fictif)",
+  "sale_defaults": { "journal_code": "VT", "invoice_piece_type": "FC", "credit_note_piece_type": "AC" },
+  "purchase_defaults": { "journal_code": "ACH", "invoice_piece_type": "FF", "credit_note_piece_type": "AF" },
+  "reference_rules": []
+}

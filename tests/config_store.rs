@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use coKampta::config::{
-    CURRENT_SCHEMA_VERSION, CabinetSpec, CompanyDossier, ConfigStore, SerializationProfile,
-    StoreError,
+    CURRENT_SCHEMA_VERSION, CabinetSpec, CompanyDossier, ConfigStore, ExportStatus,
+    SerializationProfile, StoreError,
 };
 use coKampta::money::RoundingMode;
 
@@ -38,7 +38,7 @@ fn empty_store_reports_sandbox_only_and_loads_valid_cabinet() {
     assert!(!initial.cabinet_loaded);
     assert_eq!(initial.dossier_count, 0);
     assert!(!initial.any_verified_138_profile);
-    assert_eq!(initial.pnm_capability, "sandbox_only");
+    assert_eq!(initial.pnm_capability, ExportStatus::SandboxOnly);
 
     let mut bad_cabinet = CabinetSpec::default();
     bad_cabinet.schema_version = 99;
@@ -55,7 +55,7 @@ fn empty_store_reports_sandbox_only_and_loads_valid_cabinet() {
     let after = store.status();
     assert!(after.cabinet_loaded);
     assert_eq!(after.cabinet_id.as_deref(), Some("default_cabinet"));
-    assert_eq!(after.pnm_capability, "sandbox_only");
+    assert_eq!(after.pnm_capability, ExportStatus::SandboxOnly);
 }
 
 #[test]
@@ -67,7 +67,7 @@ fn malformed_cabinet_json_is_reported_in_load_and_status() {
     assert!(matches!(store.load_cabinet(), Err(StoreError::Validation(_))));
     let status = store.status();
     assert!(!status.cabinet_loaded);
-    assert_eq!(status.pnm_capability, "blocked");
+    assert_eq!(status.pnm_capability, ExportStatus::Blocked);
     assert!(status.warnings.iter().any(|w| w.contains("cabinet error")));
 }
 
@@ -82,7 +82,7 @@ fn dossier_reads_validate_schema_and_require_verification_reference() {
     std::fs::write(dossiers_dir.join("dos_corrupt.json"), "{bad").unwrap();
     assert!(matches!(store.get_dossier("dos_corrupt"), Err(StoreError::Validation(_))));
     assert!(matches!(store.list_dossiers(), Err(StoreError::Validation(_))));
-    assert_eq!(store.status().pnm_capability, "blocked");
+    assert_eq!(store.status().pnm_capability, ExportStatus::Blocked);
     std::fs::remove_file(dossiers_dir.join("dos_corrupt.json")).unwrap();
 
     // Claiming verified_138_profile=true without verification_reference is rejected.

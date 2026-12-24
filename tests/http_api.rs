@@ -8,7 +8,8 @@ use coKampta::config::{
 use coKampta::model::{InvoiceExtraction, VatLine};
 use coKampta::money::RoundingMode;
 use coKampta::pnm::{ExportRequest, ExportStatus};
-use coKampta::process::{router, router_with_store};
+use coKampta::process::router_with_store;
+use coKampta::sha256::sha256_hex;
 use tokio::net::TcpListener;
 
 fn sample_request() -> ExportRequest {
@@ -78,10 +79,12 @@ fn sample_request() -> ExportRequest {
 
 #[tokio::test]
 async fn schema_and_pnm_export_endpoints_expose_status_and_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::new(dir.path().to_path_buf());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        axum::serve(listener, router()).await.unwrap();
+        axum::serve(listener, router_with_store(store)).await.unwrap();
     });
 
     let client = reqwest::Client::new();
@@ -140,7 +143,7 @@ async fn config_cabinet_dossier_and_ui_routes_work_end_to_end() {
 
     let client = reqwest::Client::new();
 
-    // UI explicitly displays sandbox_only status
+    // UI explicitly displays sandbox_only status and sandbox export trigger
     let html = client
         .get(format!("http://{addr}/"))
         .send()
@@ -150,6 +153,8 @@ async fn config_cabinet_dossier_and_ui_routes_work_end_to_end() {
         .await
         .unwrap();
     assert!(html.contains("sandbox_only"));
+    assert!(html.contains("Run Sandbox Export"));
+    assert!(html.contains("compatibility is not claimed"));
 
     // Status before setup
     let status: serde_json::Value = client
@@ -222,4 +227,170 @@ async fn config_cabinet_dossier_and_ui_routes_work_end_to_end() {
         .await
         .unwrap();
     assert_eq!(bad_create.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Persisted export resolves cabinet.json + dossier_id and writes correlated artifacts
+    let persisted_payload = serde_json::json!({
+        "dossier_id": "dos_http",
+        "voucher_kind": "FF",
+        "extraction": sample_request().extraction,
+        "source_reference": "persisted-scan.pdf",
+        "attempt_id": "persisted-attempt-1"
+    });
+    let exp_res = client
+        .post(format!("http://{addr}/api/pnm/export"))
+        .json(&persisted_payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(exp_res.status(), StatusCode::OK);
+    let exp_body: serde_json::Value = exp_res.json().await.unwrap();
+    assert_eq!(exp_body["status"], "sandbox_only");
+    let pnm_path = exp_body["artifacts"]["pnm_path"].as_str().unwrap();
+    let log_path = exp_body["artifacts"]["treatment_log_path"].as_str().unwrap();
+    let disk_pnm = std::fs::read(pnm_path).unwrap();
+    assert_eq!(sha256_hex(&disk_pnm), exp_body["pnm_sha256"].as_str().unwrap());
+    assert!(std::path::Path::new(log_path).exists());
+
+    // Missing dossier returns 404
+    let missing_payload = serde_json::json!({
+        "dossier_id": "dos_missing",
+        "voucher_kind": "FF",
+        "extraction": sample_request().extraction,
+        "source_reference": "missing.pdf"
+    });
+    let missing_res = client
+        .post(format!("http://{addr}/api/pnm/export"))
+        .json(&missing_payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing_res.status(), StatusCode::NOT_FOUND);
+
+    // Blocked persisted export returns 422, writes treatment log, and omits .pnm
+    let mut unbalanced = sample_request().extraction;
+    unbalanced.gross_total = Some("120.001".into());
+    let blocked_payload = serde_json::json!({
+        "dossier_id": "dos_http",
+        "voucher_kind": "FF",
+        "extraction": unbalanced,
+        "source_reference": "unbalanced.pdf",
+        "attempt_id": "persisted-blocked-1"
+    });
+    let blocked_res = client
+        .post(format!("http://{addr}/api/pnm/export"))
+        .json(&blocked_payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked_res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let blocked_body: serde_json::Value = blocked_res.json().await.unwrap();
+    assert_eq!(blocked_body["status"], "blocked");
+    assert!(blocked_body["artifacts"]["pnm_path"].is_null());
+    assert!(std::path::Path::new(blocked_body["artifacts"]["treatment_log_path"].as_str().unwrap()).exists());
+}
+
+#[tokio::test]
+async fn real_ocr_sample_posts_to_pnm_export_prints_pnm() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::new(dir.path().to_path_buf());
+    store.save_cabinet(&CabinetSpec::default()).unwrap();
+
+    let mut dossier = sample_request().dossier;
+    dossier.dossier_id = "dos_sample".into();
+    dossier.vat_accounts.deductible_7 = Some("4366207".into());
+    store.create_dossier(&dossier).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router_with_store(store)).await.unwrap();
+    });
+
+    let extraction = serde_json::json!({
+        "documentType": "Bon de Livraison/Facture",
+        "documentNumber": "FAC-24M01LIV-404110",
+        "documentDate": "17/10/2024",
+        "dueDate": null,
+        "currency": "TND",
+        "supplierName": "MYTEK INFORMATIQUE",
+        "supplierMatriculeFiscal": "1184751K/B/E/002",
+        "netTotal": "1 411,202",
+        "vatTotal": "112,298",
+        "stampDuty": "0,000",
+        "grossTotal": "1 523,500",
+        "vatBreakdown": [
+            {
+                "rate": "19",
+                "base": "113,193",
+                "amount": "21,507"
+            },
+            {
+                "rate": "7",
+                "base": "129,009",
+                "amount": "90,791"
+            }
+        ],
+        "source": {
+            "pages": [
+                {
+                    "page": 1,
+                    "note": "..."
+                }
+            ]
+        },
+        "warnings": [
+            "Le Client reconnaît avoir reçu la marchandise et qu'elle est conforme aux normes usuelles.",
+            "La quantité de marchandise figurant sur la facture est conforme aux quantités figurant sur les bons de livraison",
+            "La marchandise reste la propriété de la société jusqu'au règlement total, en cas de non paiement d'une échéance.",
+            "Toutes les autres exigibles",
+            "Les frais seront comptés à dater de l'impayé avant même qu'ils soient protestés. Tout différent sera de la compétence",
+            "Des tribunaux de Tunis.",
+            "Les frais de poursuite, le débiteur supporterait outre les frais, les honoraires de l'avocat soit 200DT par instance devant la",
+            "Cour de cassation de 300DT",
+            "Tout le tribunal d'instance et de 350DT devant la cour d'appel. Tout retard de paiement donnera lieu à des intérêts",
+            "Conventionnels de 16%",
+            "L'annulation de cette facture éliminera toute contestation du tiré."
+        ]
+    });
+
+    let payload = serde_json::json!({
+        "dossier_id": "dos_sample",
+        "voucher_kind": "FF",
+        "extraction": extraction,
+        "source_reference": "mytek-sample.pdf",
+        "attempt_id": "sample-mytek-1"
+    });
+
+    let client = reqwest::Client::new();
+    let res = client
+        .post(format!("http://{addr}/api/pnm/export"))
+        .json(&payload)
+        .send()
+        .await
+        .unwrap();
+
+    let status = res.status();
+    let body: serde_json::Value = res.json().await.unwrap();
+
+    assert!(
+        status.is_success(),
+        "expected 2xx export response, got {status}: {body:#}"
+    );
+    assert_ne!(
+        body["status"], "blocked",
+        "export was blocked: {:#}",
+        body["treatment_log"]
+    );
+
+    let pnm_path = body["artifacts"]["pnm_path"]
+        .as_str()
+        .expect("missing artifacts.pnm_path in response");
+    let pnm_content = std::fs::read_to_string(pnm_path).unwrap();
+
+    println!("=== PNM ({pnm_path}) ===\n{pnm_content}");
+
+    let log_path = body["artifacts"]["treatment_log_path"]
+        .as_str()
+        .expect("missing artifacts.treatment_log_path");
+    assert!(std::path::Path::new(log_path).exists());
 }
