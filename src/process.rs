@@ -86,14 +86,17 @@ async fn upload_image(
     };
 
     match image_store::store_image(store.root(), &bytes, &filename, &content_type) {
-        Ok(image) => (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "url": image.url,
-                "kind": image.kind,
-            })),
-        )
-            .into_response(),
+        Ok(image) => {
+            image_store::cleanup_images(store.root(), Some(&image.name), 7 * 24 * 60 * 60);
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "url": image.url,
+                    "kind": image.kind,
+                })),
+            )
+                .into_response()
+        }
         Err(error) => image_error(StatusCode::BAD_REQUEST, error),
     }
 }

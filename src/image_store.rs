@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static IMAGE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -13,6 +13,7 @@ const IMAGE_EXTENSIONS: &[(&str, &str)] = &[
 ];
 
 pub struct ImageRef {
+    pub name: String,
     pub url: String,
     pub kind: &'static str,
 }
@@ -39,6 +40,7 @@ pub fn store_image(
     std::fs::write(dir.join(&name), bytes).map_err(|error| error.to_string())?;
 
     Ok(ImageRef {
+        name: name.clone(),
         url: format!("/api/invoice/image/{name}"),
         kind: if ext == "pdf" { "pdf" } else { "image" },
     })
@@ -48,11 +50,36 @@ pub fn load_image(root: &Path, id: &str) -> Option<(Vec<u8>, &'static str)> {
     let ext = validated_extension(id)?;
     let path = root.join("images").join(id);
     let bytes = std::fs::read(path).ok()?;
-    let mime = IMAGE_EXTENSIONS
-        .iter()
-        .find(|(candidate, _)| *candidate == ext)
-        .map(|(_, mime)| *mime)?;
+    let mime = mime_for(ext)?;
     Some((bytes, mime))
+}
+
+/// Best-effort removal of images older than `max_age_secs`, keeping `keep`
+/// (the just-uploaded image) so a correction page that is still open keeps its source.
+pub fn cleanup_images(root: &Path, keep: Option<&str>, max_age_secs: u64) {
+    let dir = root.join("images");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let Some(cutoff) = SystemTime::now().checked_sub(Duration::from_secs(max_age_secs)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if keep.is_some_and(|keep| keep == name) {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        if modified <= cutoff {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn extension_for(filename: &str, content_type: &str) -> Option<String> {
@@ -74,10 +101,15 @@ fn extension_for(filename: &str, content_type: &str) -> Option<String> {
     }
 }
 
-fn whitelisted(ext: &str) -> bool {
+fn mime_for(ext: &str) -> Option<&'static str> {
     IMAGE_EXTENSIONS
         .iter()
-        .any(|(candidate, _)| *candidate == ext)
+        .find(|(candidate, _)| *candidate == ext)
+        .map(|(_, mime)| *mime)
+}
+
+fn whitelisted(ext: &str) -> bool {
+    mime_for(ext).is_some()
 }
 
 fn validated_extension(id: &str) -> Option<&str> {

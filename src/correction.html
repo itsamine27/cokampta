@@ -77,17 +77,17 @@
 
     <section class="card">
       <h2>Extraction</h2>
-      <div class="field"><label>Document type <input id="documentType"></label></div>
-      <div class="field"><label>Document number <input id="documentNumber"></label></div>
-      <div class="field"><label>Document date (DD/MM/YYYY or YYYY-MM-DD) <input id="documentDate"></label></div>
-      <div class="field"><label>Due date (optional) <input id="dueDate"></label></div>
-      <div class="field"><label>Currency <input id="currency"></label></div>
-      <div class="field"><label>Supplier name <input id="supplierName"></label></div>
-      <div class="field"><label>Supplier fiscal matricule <input id="supplierMatriculeFiscal"></label></div>
-      <div class="field"><label>Net total (HT) <input id="netTotal"></label></div>
-      <div class="field"><label>VAT total <input id="vatTotal"></label></div>
-      <div class="field"><label>Stamp duty / timbre (optional) <input id="stampDuty"></label></div>
-      <div class="field"><label>Gross total (TTC) <input id="grossTotal"></label></div>
+      <div class="field"><label>Document type <input id="documentType" data-field="documentType"></label></div>
+      <div class="field"><label>Document number <input id="documentNumber" data-field="documentNumber"></label></div>
+      <div class="field"><label>Document date (DD/MM/YYYY or YYYY-MM-DD) <input id="documentDate" data-field="documentDate"></label></div>
+      <div class="field"><label>Due date (optional) <input id="dueDate" data-field="dueDate"></label></div>
+      <div class="field"><label>Currency <input id="currency" data-field="currency"></label></div>
+      <div class="field"><label>Supplier name <input id="supplierName" data-field="supplierName"></label></div>
+      <div class="field"><label>Supplier fiscal matricule <input id="supplierMatriculeFiscal" data-field="supplierMatriculeFiscal"></label></div>
+      <div class="field"><label>Net total (HT) <input id="netTotal" data-field="netTotal"></label></div>
+      <div class="field"><label>VAT total <input id="vatTotal" data-field="vatTotal"></label></div>
+      <div class="field"><label>Stamp duty / timbre (optional) <input id="stampDuty" data-field="stampDuty"></label></div>
+      <div class="field"><label>Gross total (TTC) <input id="grossTotal" data-field="grossTotal"></label></div>
 
       <h3>VAT breakdown</h3>
       <table id="vatTable">
@@ -230,6 +230,33 @@
     return Math.abs(a - b) <= tolerance + 1e-12;
   }
 
+  function roundTo(value, digits, mode) {
+    if (value === null || value === undefined || !Number.isFinite(value)) return null;
+    const match = String(value).trim().match(/^([+-]?)(\d+)(?:\.(\d*))?$/);
+    if (!match) return null;
+    const negative = match[1] === '-';
+    const intPart = match[2] || '0';
+    const fracPart = match[3] ?? '';
+    let kept = BigInt(fracPart.slice(0, digits).padEnd(digits, '0') || '0');
+    const rest = fracPart.slice(digits);
+    if (rest !== '' && mode !== 'truncate') {
+      let increment = 0n;
+      if (mode === 'half_even') {
+        const exactlyHalf = rest[0] === '5' && /^[0]*$/.test(rest.slice(1));
+        if (rest[0] > '5' || (rest[0] === '5' && !exactlyHalf) || (exactlyHalf && kept % 2n === 1n)) increment = 1n;
+      } else {
+        increment = 1n;
+      }
+      kept += increment;
+    }
+    const divisor = 10n ** BigInt(digits);
+    const scaled = BigInt(intPart) * divisor + kept;
+    const magnitude = (negative ? -scaled : scaled) / divisor;
+    const fraction = ((scaled % divisor) + divisor) % divisor;
+    const fractionText = fraction.toString().padStart(digits, '0');
+    return digits === 0 ? magnitude.toString() : `${magnitude}.${fractionText}`;
+  }
+
   function readRows() {
     return Array.from(document.querySelectorAll('#vatBody tr')).map((row) => ({
       rate: row.querySelector('.rate').value,
@@ -331,11 +358,14 @@
       if (!close(baseSum, net)) errors.push({ fields: ['vatBreakdown', 'netTotal'], message: 'The sum of VAT bases must equal the net total.' });
       const amountSum = rowStates.reduce((sum, row) => sum + row.amount, 0);
       if (!close(vat, amountSum)) errors.push({ fields: ['vatTotal', 'vatBreakdown'], message: 'The VAT total must equal the sum of VAT row amounts.' });
+      const digits = state.fractionDigits;
+      const mode = state.roundingMode ?? 'half_up';
       rowStates.forEach((row, index) => {
         if (row.rate === null) return;
-        const expected = row.base * row.rate / 100;
-        if (!close(row.amount, expected)) {
-          errors.push({ rows: [index], message: `VAT row ${index + 1} amount does not equal base × rate / 100.` });
+        const expected = roundTo(row.base * row.rate / 100, digits, mode);
+        const actual = roundTo(row.amount, digits, mode);
+        if (expected === null || actual === null || expected !== actual) {
+          errors.push({ rows: [index], message: `VAT row ${index + 1} amount does not equal base × rate / 100 (rounded to ${digits} decimals, ${mode}).` });
         }
       });
     }
@@ -499,16 +529,16 @@
   function renderFields() {
     const set = (id, value) => { $(id).value = value ?? ''; };
     set('documentType', state.extraction.documentType);
-    set('documentNumber', state.extraction.document_number);
-    set('documentDate', state.extraction.document_date);
-    set('dueDate', state.extraction.due_date);
+    set('documentNumber', state.extraction.documentNumber);
+    set('documentDate', state.extraction.documentDate);
+    set('dueDate', state.extraction.dueDate);
     set('currency', state.extraction.currency);
-    set('supplierName', state.extraction.supplier_name);
+    set('supplierName', state.extraction.supplierName);
     set('supplierMatriculeFiscal', state.extraction.supplierMatriculeFiscal);
-    set('netTotal', state.extraction.net_total);
-    set('vatTotal', state.extraction.vat_total);
-    set('stampDuty', state.extraction.stamp_duty);
-    set('grossTotal', state.extraction.gross_total);
+    set('netTotal', state.extraction.netTotal);
+    set('vatTotal', state.extraction.vatTotal);
+    set('stampDuty', state.extraction.stampDuty);
+    set('grossTotal', state.extraction.grossTotal);
     $('warnings').value = (state.extraction.warnings ?? []).join('\n');
     renderVatRows();
     renderSourcePages();
@@ -722,7 +752,7 @@
       const response = await fetch(`/api/dossiers/${encodeURIComponent(state.dossierId)}`);
       if (response.ok) {
         state.dossier = await response.json();
-        state.fractionDigits = state.dossier.serialization_profile?.fraction_digits ?? 3;
+        state.fractionDigits = state.dossier?.serialization_profile?.fraction_digits ?? 3;
         state.roundingMode = state.dossier.rounding_mode ?? 'half_up';
         state.vatAccounts = state.dossier.vat_accounts ?? {};
       } else {

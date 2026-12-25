@@ -1,4 +1,7 @@
 use std::collections::BTreeMap;
+use std::fs::{File, FileTimes};
+use std::path::PathBuf;
+use std::time::{Duration, UNIX_EPOCH};
 
 use axum::http::StatusCode;
 use base64::Engine;
@@ -14,6 +17,7 @@ use tokio::net::TcpListener;
 
 struct Server {
     addr: String,
+    root: PathBuf,
     _dir: tempfile::TempDir,
 }
 
@@ -66,6 +70,7 @@ async fn start_server() -> Server {
     });
     Server {
         addr: addr.to_string(),
+        root: dir.path().to_path_buf(),
         _dir: dir,
     }
 }
@@ -266,6 +271,49 @@ async fn invoice_image_upload_rejects_unsupported_types() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn image_upload_cleans_up_stale_images_but_keeps_the_new_one() {
+    let server = start_server().await;
+    let client = reqwest::Client::new();
+
+    let images = server.root.join("images");
+    std::fs::create_dir_all(&images).unwrap();
+    let stale = images.join("img-stale.png");
+    std::fs::write(&stale, b"stale").unwrap();
+    let old_time = UNIX_EPOCH + Duration::from_secs(8 * 24 * 60 * 60);
+    File::options()
+        .write(true)
+        .open(&stale)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(old_time))
+        .unwrap();
+
+    let png = base64::engine::general_purpose::STANDARD.decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=",
+    )
+    .unwrap();
+    let form = Form::new().part(
+        "file",
+        Part::bytes(png)
+            .file_name("new.png")
+            .mime_str("image/png")
+            .unwrap(),
+    );
+    let res = client
+        .post(format!("http://{}/api/invoice/image", server.addr))
+        .multipart(form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: serde_json::Value = res.json().await.unwrap();
+    let url = body["url"].as_str().unwrap();
+    let name = url.rsplit('/').next().unwrap();
+
+    assert!(!stale.exists(), "stale image should be cleaned up");
+    assert!(images.join(name).exists(), "new image should be kept");
 }
 
 #[tokio::test]
