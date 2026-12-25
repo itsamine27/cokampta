@@ -1,0 +1,746 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Correct invoice</title>
+  <style>
+    :root { color-scheme: light; }
+    body { font: 15px/1.45 system-ui; margin: 0; color: #172033; background: #f6f7f9; }
+    header { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; padding: 1rem 1.25rem; background: #fff; border-bottom: 1px solid #d8dde5; }
+    header h1 { margin: 0; font-size: 1.2rem; }
+    header a { color: #1b4bd8; text-decoration: none; }
+    .banner { border-radius: .4rem; padding: .8rem 1rem; margin: 1rem 1.25rem 0; }
+    .banner.error { background: #fdecea; border: 1px solid #f3b6b0; color: #8a1f19; }
+    .banner.info { background: #eef3ff; border: 1px solid #b9cdf0; color: #1b3f86; }
+    .banner strong { display: block; margin-bottom: .35rem; }
+    .banner ul { margin: .35rem 0 0 1.1rem; padding: 0; }
+    .banner li { margin: .15rem 0; }
+    .grid { display: grid; grid-template-columns: minmax(280px, 5fr) 7fr; gap: 1.25rem; padding: 1.25rem; align-items: start; }
+    .card { background: #fff; border: 1px solid #d8dde5; border-radius: .5rem; padding: 1rem; }
+    .card h2 { margin-top: 0; font-size: 1.05rem; }
+    .card h3 { margin-bottom: .4rem; font-size: .95rem; }
+    #imageWrap { background: #f0f2f5; border-radius: .4rem; padding: .5rem; min-height: 200px; display: flex; align-items: center; justify-content: center; overflow: auto; }
+    #invoice-image, #invoice-document { max-width: 100%; max-height: 75vh; display: block; }
+    .field { display: flex; flex-direction: column; gap: .2rem; margin-bottom: .6rem; }
+    .field label, .source-row label { font-size: .82rem; color: #3b465a; }
+    input, textarea { font: inherit; padding: .4rem .5rem; border: 1px solid #b9c1cd; border-radius: .3rem; background: #fff; }
+    input.invalid, textarea.invalid { border-color: #c62828; background: #fff5f5; }
+    #vatTable { width: 100%; border-collapse: collapse; margin-bottom: .5rem; }
+    #vatTable th, #vatTable td { border: 1px solid #d8dde5; padding: .35rem; text-align: left; }
+    #vatTable th { background: #f0f2f5; font-size: .85rem; }
+    #vatTable input { width: 100%; }
+    #vatTable tr.invalid td { background: #fff5f5; }
+    #vatTable.invalid { outline: 2px solid #c62828; }
+    .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: flex-end; }
+    .row .field { min-width: 110px; flex: 1 1 110px; margin-bottom: 0; }
+    button { font: inherit; padding: .5rem .8rem; border: 1px solid #1b4bd8; background: #1b4bd8; color: #fff; border-radius: .3rem; cursor: pointer; }
+    button.secondary { background: #fff; color: #1b4bd8; }
+    button:disabled { opacity: .6; cursor: wait; }
+    #addRate { margin: .75rem 0 1rem; padding: .75rem; border: 1px dashed #b9c1cd; border-radius: .4rem; }
+    .error-text { color: #8a1f19; margin: .35rem 0 0; }
+    details { margin-top: 1rem; }
+    details summary { cursor: pointer; }
+    .source-row { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .4rem; }
+    .source-row .field { flex: 1 1 160px; }
+    #submit { margin-top: 1rem; }
+    #submitStatus { margin-top: .5rem; }
+    .result { margin: 1.25rem; padding: 1rem; background: #fff; border: 1px solid #d8dde5; border-radius: .5rem; }
+    .result.success { border-color: #8fc49a; background: #f2fbf4; }
+    .result pre { white-space: pre-wrap; overflow: auto; max-height: 40vh; background: #172033; color: #e8edf5; padding: .75rem; border-radius: .3rem; }
+    .muted { color: #5b6678; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Correct invoice</h1>
+    <a href="/">← Back to extraction</a>
+  </header>
+
+  <div id="errorBanner" class="banner error" hidden>
+    <strong>Please correct the highlighted fields.</strong>
+    <ul id="errorList"></ul>
+  </div>
+  <div id="missingRateHint" class="banner info" hidden></div>
+
+  <main class="grid">
+    <section class="card">
+      <h2>Invoice</h2>
+      <div id="imageWrap">
+        <img id="invoice-image" alt="Invoice source" hidden>
+        <iframe id="invoice-document" title="Invoice source" hidden></iframe>
+      </div>
+      <p><a id="openOriginal" href="#" target="_blank" rel="noopener">Open original</a></p>
+      <p class="muted">Check each value against the source. Only change what is wrong.</p>
+    </section>
+
+    <section class="card">
+      <h2>Extraction</h2>
+      <div class="field"><label>Document type <input id="documentType"></label></div>
+      <div class="field"><label>Document number <input id="documentNumber"></label></div>
+      <div class="field"><label>Document date (DD/MM/YYYY or YYYY-MM-DD) <input id="documentDate"></label></div>
+      <div class="field"><label>Due date (optional) <input id="dueDate"></label></div>
+      <div class="field"><label>Currency <input id="currency"></label></div>
+      <div class="field"><label>Supplier name <input id="supplierName"></label></div>
+      <div class="field"><label>Supplier fiscal matricule <input id="supplierMatriculeFiscal"></label></div>
+      <div class="field"><label>Net total (HT) <input id="netTotal"></label></div>
+      <div class="field"><label>VAT total <input id="vatTotal"></label></div>
+      <div class="field"><label>Stamp duty / timbre (optional) <input id="stampDuty"></label></div>
+      <div class="field"><label>Gross total (TTC) <input id="grossTotal"></label></div>
+
+      <h3>VAT breakdown</h3>
+      <table id="vatTable">
+        <thead><tr><th style="width:22%">Rate</th><th style="width:39%">Base</th><th style="width:39%">Amount</th></tr></thead>
+        <tbody id="vatBody"></tbody>
+      </table>
+
+      <div id="addRate">
+        <h3>Add VAT rate</h3>
+        <p id="addError" class="error-text" hidden></p>
+        <div class="row">
+          <div class="field"><label>Rate <input id="newRate" placeholder="e.g. 19"></label></div>
+          <div class="field"><label>Base <input id="newBase" placeholder="e.g. 1 000,000"></label></div>
+          <div class="field"><label>Amount <input id="newAmount" placeholder="e.g. 190,000"></label></div>
+          <button id="addVatRate" type="button" class="secondary">Add VAT rate</button>
+        </div>
+      </div>
+
+      <details>
+        <summary>Source evidence and warnings</summary>
+        <div id="sourcePages"></div>
+        <div class="field"><label>Warnings <textarea id="warnings" rows="4"></textarea></label></div>
+      </details>
+
+      <button id="submit" type="button">Recheck and export</button>
+      <div id="submitStatus" role="status"></div>
+    </section>
+  </main>
+
+  <section id="result" class="result" hidden></section>
+
+  <script>
+  const STORAGE_KEY = 'cokampta-correction-v1';
+  const state = {
+    extraction: null,
+    dossier: null,
+    dossierId: '',
+    voucherKind: 'FF',
+    sourceReference: '',
+    imageUrl: '',
+    imageKind: 'image',
+    fractionDigits: 3,
+    roundingMode: 'half_up',
+    vatAccounts: {},
+    passed: false,
+    submitting: false,
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const banner = $('errorBanner');
+  const errorList = $('errorList');
+  const hint = $('missingRateHint');
+  const addError = $('addError');
+  const result = $('result');
+  const submitBtn = $('submit');
+  const submitStatus = $('submitStatus');
+
+  function orNull(raw) {
+    return raw.trim() === '' ? null : raw;
+  }
+
+  function parseAmount(raw) {
+    if (raw === null || raw === undefined) return null;
+    let s = String(raw).trim();
+    if (s === '') return null;
+    s = s.replace(/[\s\u00A0\u202F_]/g, '');
+    let negative = false;
+    if (s.startsWith('-') || s.startsWith('+')) {
+      negative = s.startsWith('-');
+      s = s.slice(1);
+    }
+    const lastDot = s.lastIndexOf('.');
+    const lastComma = s.lastIndexOf(',');
+    const sepPos = Math.max(lastDot, lastComma);
+    let intPart;
+    let fracPart;
+    if (sepPos >= 0) {
+      intPart = s.slice(0, sepPos).replace(/[.,]/g, '');
+      fracPart = s.slice(sepPos + 1);
+    } else {
+      intPart = s;
+      fracPart = '';
+    }
+    if (!/^\d*$/.test(intPart) || !/^\d*$/.test(fracPart)) return null;
+    if (intPart === '' && fracPart === '') return null;
+    const value = Number((intPart || '0') + fracPart) / Math.pow(10, fracPart.length);
+    return negative ? -value : value;
+  }
+
+  function isDate(raw) {
+    const s = String(raw).trim();
+    let year;
+    let month;
+    let day;
+    let match = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (match) {
+      year = Number(match[1]);
+      month = Number(match[2]);
+      day = Number(match[3]);
+    } else {
+      match = s.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+      if (!match) return false;
+      day = Number(match[1]);
+      month = Number(match[2]);
+      year = Number(match[3]);
+    }
+    if (month < 1 || month > 12 || day < 1) return false;
+    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    return day <= daysInMonth;
+  }
+
+  function rateNumber(raw) {
+    if (raw === null || raw === undefined) return null;
+    let s = String(raw).trim().replace(/\s+/g, '');
+    if (s === '') return null;
+    s = s.replace(/%$/, '').trim();
+    if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(s)) return null;
+    const value = Number(s);
+    return Number.isFinite(value) ? value : null;
+  }
+
+  function normalizeRateKey(raw) {
+    let s = String(raw ?? '').trim().replace(/\s+/g, '').replace(/%$/, '').trim();
+    const separator = s.search(/[.,]/);
+    return separator >= 0 ? s.slice(0, separator) : s;
+  }
+
+  function directionFor(voucherKind) {
+    return voucherKind === 'FC' || voucherKind === 'AC' ? 'sale' : 'purchase';
+  }
+
+  function vatAccountFor(direction, rate) {
+    const key = `${direction === 'sale' ? 'collected' : 'deductible'}_${normalizeRateKey(rate)}`;
+    const value = state.vatAccounts?.[key];
+    return typeof value === 'string' && value.trim() !== '' ? value : null;
+  }
+
+  function close(a, b) {
+    const tolerance = Math.pow(10, -state.fractionDigits);
+    return Math.abs(a - b) <= tolerance + 1e-12;
+  }
+
+  function readRows() {
+    return Array.from(document.querySelectorAll('#vatBody tr')).map((row) => ({
+      rate: row.querySelector('.rate').value,
+      base: row.querySelector('.base').value,
+      amount: row.querySelector('.amount').value,
+    }));
+  }
+
+  function readPages() {
+    return Array.from(document.querySelectorAll('#sourcePages .source-row')).map((row) => ({
+      page: Number(row.querySelector('.source-page').value) || 1,
+      note: row.querySelector('.source-note').value,
+    }));
+  }
+
+  function readWarnings() {
+    return $('warnings').value.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+  }
+
+  function collect() {
+    const extraction = JSON.parse(JSON.stringify(state.extraction));
+    const set = (id, field) => {
+      extraction[field] = orNull($(id).value);
+    };
+    set('documentType', 'documentType');
+    set('documentNumber', 'documentNumber');
+    set('documentDate', 'documentDate');
+    set('dueDate', 'dueDate');
+    set('currency', 'currency');
+    set('supplierName', 'supplierName');
+    set('supplierMatriculeFiscal', 'supplierMatriculeFiscal');
+    set('netTotal', 'netTotal');
+    set('vatTotal', 'vatTotal');
+    set('stampDuty', 'stampDuty');
+    set('grossTotal', 'grossTotal');
+    extraction.vatBreakdown = readRows().map((row) => ({
+      rate: orNull(row.rate),
+      base: orNull(row.base),
+      amount: orNull(row.amount),
+    }));
+    extraction.source = { pages: readPages() };
+    extraction.warnings = readWarnings();
+    return extraction;
+  }
+
+  function validate() {
+    const extraction = collect();
+    const errors = [];
+    const required = [
+      ['documentNumber', 'Document number'],
+      ['supplierMatriculeFiscal', 'Supplier fiscal matricule'],
+      ['netTotal', 'Net total'],
+      ['vatTotal', 'VAT total'],
+      ['grossTotal', 'Gross total'],
+    ];
+    for (const [field, label] of required) {
+      if (extraction[field] === null) errors.push({ fields: [field], message: `${label} is required.` });
+    }
+    if (extraction.documentDate === null) {
+      errors.push({ fields: ['documentDate'], message: 'Document date is required.' });
+    } else if (!isDate(extraction.documentDate)) {
+      errors.push({ fields: ['documentDate'], message: 'Document date must be DD/MM/YYYY or YYYY-MM-DD and a real date.' });
+    }
+    if (extraction.dueDate !== null && !isDate(extraction.dueDate)) {
+      errors.push({ fields: ['dueDate'], message: 'Due date must be DD/MM/YYYY or YYYY-MM-DD and a real date.' });
+    }
+
+    const net = parseAmount(extraction.netTotal);
+    const vat = parseAmount(extraction.vatTotal);
+    const gross = parseAmount(extraction.grossTotal);
+    const stamp = extraction.stampDuty === null ? 0 : parseAmount(extraction.stampDuty);
+
+    if (extraction.netTotal !== null && net === null) errors.push({ fields: ['netTotal'], message: 'Net total must be a number.' });
+    if (extraction.vatTotal !== null && vat === null) errors.push({ fields: ['vatTotal'], message: 'VAT total must be a number.' });
+    if (extraction.grossTotal !== null && gross === null) errors.push({ fields: ['grossTotal'], message: 'Gross total must be a number.' });
+    if (extraction.stampDuty !== null && stamp === null) errors.push({ fields: ['stampDuty'], message: 'Stamp duty must be a number or empty.' });
+
+    const rows = extraction.vatBreakdown ?? [];
+    if (rows.length === 0) errors.push({ fields: ['vatBreakdown'], message: 'Add at least one VAT row.' });
+    const rowStates = rows.map((row, index) => {
+      const rate = row.rate === null ? null : rateNumber(row.rate);
+      const base = row.base === null ? null : parseAmount(row.base);
+      const amount = row.amount === null ? null : parseAmount(row.amount);
+      if (row.rate === null) errors.push({ rows: [index], message: `VAT row ${index + 1} is missing a rate.` });
+      else if (rate === null || rate < 0) errors.push({ rows: [index], message: `VAT row ${index + 1} has an invalid rate.` });
+      if (row.base === null) errors.push({ rows: [index], message: `VAT row ${index + 1} is missing a base.` });
+      else if (base === null) errors.push({ rows: [index], message: `VAT row ${index + 1} base must be a number.` });
+      if (row.amount === null) errors.push({ rows: [index], message: `VAT row ${index + 1} is missing an amount.` });
+      else if (amount === null) errors.push({ rows: [index], message: `VAT row ${index + 1} amount must be a number.` });
+      return { rate, base, amount };
+    });
+    const rowsComplete = rows.length > 0 && rowStates.every((row) => row.rate !== null && row.base !== null && row.amount !== null);
+
+    if (net !== null && vat !== null && gross !== null && stamp !== null && !close(net + vat + stamp, gross)) {
+      errors.push({ fields: ['netTotal', 'vatTotal', 'stampDuty', 'grossTotal'], message: 'Net + VAT + stamp must equal gross.' });
+    }
+    if (net !== null && rowsComplete) {
+      const baseSum = rowStates.reduce((sum, row) => sum + row.base, 0);
+      if (!close(baseSum, net)) errors.push({ fields: ['vatBreakdown', 'netTotal'], message: 'The sum of VAT bases must equal the net total.' });
+      const amountSum = rowStates.reduce((sum, row) => sum + row.amount, 0);
+      if (!close(vat, amountSum)) errors.push({ fields: ['vatTotal', 'vatBreakdown'], message: 'The VAT total must equal the sum of VAT row amounts.' });
+      rowStates.forEach((row, index) => {
+        if (row.rate === null) return;
+        const expected = row.base * row.rate / 100;
+        if (!close(row.amount, expected)) {
+          errors.push({ rows: [index], message: `VAT row ${index + 1} amount does not equal base × rate / 100.` });
+        }
+      });
+    }
+    return errors;
+  }
+
+  function updateMissingRateHint() {
+    const extraction = collect();
+    const rows = extraction.vatBreakdown ?? [];
+    const row = rows[0];
+    const single = rows.length === 1;
+    const rowOk = row !== undefined
+      && row.rate !== null && row.base !== null && row.amount !== null
+      && close(parseAmount(row.amount), parseAmount(row.base) * rateNumber(row.rate) / 100);
+    const amountSum = rows.reduce((sum, item) => sum + (item.amount === null ? 0 : parseAmount(item.amount)), 0);
+    const vatOk = extraction.vatTotal !== null && close(parseAmount(extraction.vatTotal), amountSum);
+    if (single && (!rowOk || !vatOk)) {
+      hint.hidden = false;
+      hint.textContent = 'The VAT total does not reconcile with one rate row. You may be missing a VAT rate — add it below.';
+    } else {
+      hint.hidden = true;
+    }
+  }
+
+  function clearInvalid() {
+    document.querySelectorAll('.invalid').forEach((element) => element.classList.remove('invalid'));
+  }
+
+  function renderErrors(errors, focusFirst) {
+    clearInvalid();
+    if (errors.length === 0) {
+      banner.hidden = true;
+      errorList.innerHTML = '';
+      return;
+    }
+    banner.hidden = false;
+    errorList.innerHTML = '';
+    for (const error of errors) {
+      const item = document.createElement('li');
+      item.textContent = error.message;
+      errorList.appendChild(item);
+      for (const field of error.fields ?? []) {
+        if (field === 'vatBreakdown') {
+          $('vatTable').classList.add('invalid');
+        } else {
+          document.querySelectorAll(`[data-field="${CSS.escape(field)}"]`).forEach((element) => element.classList.add('invalid'));
+        }
+      }
+      for (const row of error.rows ?? []) {
+        const element = document.querySelector(`#vatBody tr[data-row="${row}"]`);
+        if (element) element.classList.add('invalid');
+      }
+      for (const table of error.tables ?? []) {
+        if (table === 'vatBreakdown') $('vatTable').classList.add('invalid');
+      }
+    }
+    if (focusFirst) {
+      const first = errors[0];
+      let target = null;
+      if (first.rows && first.rows.length > 0) {
+        target = document.querySelector(`#vatBody tr[data-row="${first.rows[0]}"] input`);
+      } else if (first.fields && first.fields.length > 0) {
+        const field = first.fields[0];
+        target = document.querySelector(`[data-field="${CSS.escape(field)}"]`);
+        if (!target && field === 'vatBreakdown') target = $('vatTable');
+      }
+      if (target && target.focus) target.focus();
+    }
+  }
+
+  function renderVatRows() {
+    const body = $('vatBody');
+    body.innerHTML = '';
+    const rows = state.extraction.vatBreakdown ?? [];
+    rows.forEach((row, index) => {
+      const tr = document.createElement('tr');
+      tr.dataset.row = String(index);
+      for (const [className, value] of [['rate', row.rate ?? ''], ['base', row.base ?? ''], ['amount', row.amount ?? '']]) {
+        const td = document.createElement('td');
+        const input = document.createElement('input');
+        input.className = className;
+        input.value = value;
+        td.appendChild(input);
+        tr.appendChild(td);
+      }
+      body.appendChild(tr);
+    });
+  }
+
+  function appendRow(rate, base, amount) {
+    const body = $('vatBody');
+    const tr = document.createElement('tr');
+    tr.dataset.row = String(body.rows.length);
+    for (const [className, value] of [['rate', rate], ['base', base], ['amount', amount]]) {
+      const td = document.createElement('td');
+      const input = document.createElement('input');
+      input.className = className;
+      input.value = value;
+      td.appendChild(input);
+      tr.appendChild(td);
+    }
+    body.appendChild(tr);
+  }
+
+  function renderSourcePages() {
+    const container = $('sourcePages');
+    container.innerHTML = '';
+    const pages = state.extraction.source?.pages ?? [];
+    if (pages.length === 0) {
+      const p = document.createElement('p');
+      p.className = 'muted';
+      p.textContent = 'No page evidence.';
+      container.appendChild(p);
+      return;
+    }
+    pages.forEach((page, index) => {
+      const row = document.createElement('div');
+      row.className = 'source-row';
+      const pageField = document.createElement('div');
+      pageField.className = 'field';
+      const pageLabel = document.createElement('label');
+      pageLabel.textContent = 'Page';
+      const pageInput = document.createElement('input');
+      pageInput.className = 'source-page';
+      pageInput.type = 'number';
+      pageInput.min = '1';
+      pageInput.value = String(page.page ?? 1);
+      pageField.appendChild(pageLabel);
+      pageField.appendChild(pageInput);
+      const noteField = document.createElement('div');
+      noteField.className = 'field';
+      const noteLabel = document.createElement('label');
+      noteLabel.textContent = 'Note';
+      const noteInput = document.createElement('input');
+      noteInput.className = 'source-note';
+      noteInput.value = page.note ?? '';
+      noteField.appendChild(noteLabel);
+      noteField.appendChild(noteInput);
+      row.appendChild(pageField);
+      row.appendChild(noteField);
+      container.appendChild(row);
+    });
+  }
+
+  function renderImage() {
+    const image = $('invoice-image');
+    const documentFrame = $('invoice-document');
+    const open = $('openOriginal');
+    open.href = state.imageUrl;
+    if (state.imageKind === 'pdf') {
+      image.hidden = true;
+      documentFrame.hidden = false;
+      documentFrame.src = state.imageUrl;
+    } else {
+      documentFrame.hidden = true;
+      image.hidden = false;
+      image.src = state.imageUrl;
+    }
+  }
+
+  function renderFields() {
+    const set = (id, value) => { $(id).value = value ?? ''; };
+    set('documentType', state.extraction.documentType);
+    set('documentNumber', state.extraction.document_number);
+    set('documentDate', state.extraction.document_date);
+    set('dueDate', state.extraction.due_date);
+    set('currency', state.extraction.currency);
+    set('supplierName', state.extraction.supplier_name);
+    set('supplierMatriculeFiscal', state.extraction.supplierMatriculeFiscal);
+    set('netTotal', state.extraction.net_total);
+    set('vatTotal', state.extraction.vat_total);
+    set('stampDuty', state.extraction.stamp_duty);
+    set('grossTotal', state.extraction.gross_total);
+    $('warnings').value = (state.extraction.warnings ?? []).join('\n');
+    renderVatRows();
+    renderSourcePages();
+  }
+
+  function showAddError(message) {
+    addError.textContent = message;
+    addError.hidden = false;
+  }
+
+  function clearAddError() {
+    addError.hidden = true;
+    addError.textContent = '';
+  }
+
+  function addVatRate() {
+    clearAddError();
+    const rate = $('newRate').value.trim();
+    const base = $('newBase').value.trim();
+    const amount = $('newAmount').value.trim();
+    if (rate === '' || base === '' || amount === '') {
+      showAddError('Enter the rate, base, and amount for the new VAT row.');
+      return;
+    }
+    if (rateNumber(rate) === null || rateNumber(rate) < 0) {
+      showAddError('The rate must be a non-negative number.');
+      return;
+    }
+    if (parseAmount(base) === null || parseAmount(amount) === null) {
+      showAddError('The base and amount must be numbers.');
+      return;
+    }
+    const account = vatAccountFor(directionFor(state.voucherKind), rate);
+    if (!account) {
+      showAddError(`No account is configured for ${rate} ${directionFor(state.voucherKind)} in this dossier. Add the account in the dossier configuration before using this rate.`);
+      return;
+    }
+    appendRow(rate, base, amount);
+    $('newRate').value = '';
+    $('newBase').value = '';
+    $('newAmount').value = '';
+    runValidation(false);
+  }
+
+  function mapGateMessage(message) {
+    const rate = message.match(/rate\s+'?([^'\s)]+)'?/i);
+    if (/missing VAT account/i.test(message)) {
+      if (rate) {
+        const key = normalizeRateKey(rate[1]);
+        const index = collect().vatBreakdown.findIndex((row) => normalizeRateKey(row.rate) === key);
+        if (index >= 0) return { rows: [index], message };
+        return { tables: ['vatBreakdown'], message };
+      }
+      return { tables: ['vatBreakdown'], message };
+    }
+    if (/missing net_total|invalid net_total/.test(message)) return { fields: ['netTotal'], message };
+    if (/missing gross_total|invalid gross_total|unbalanced voucher/.test(message)) return { fields: ['grossTotal'], message };
+    if (/stamp/i.test(message)) return { fields: ['stampDuty'], message };
+    if (/matricule/i.test(message)) return { fields: ['supplierMatriculeFiscal'], message };
+    if (/document_number/i.test(message)) return { fields: ['documentNumber'], message };
+    return null;
+  }
+
+  function showSuccess(data) {
+    result.hidden = false;
+    result.className = 'result success';
+    result.innerHTML = '';
+    const title = document.createElement('h2');
+    title.textContent = data.status === 'ready_to_import' ? 'Export ready' : 'Export completed';
+    result.appendChild(title);
+    const summary = document.createElement('p');
+    summary.textContent = `Status: ${data.status} · Attempt: ${data.attempt_id ?? ''}`;
+    result.appendChild(summary);
+    if (data.status === 'sandbox_only') {
+      const note = document.createElement('p');
+      note.className = 'muted';
+      note.textContent = 'Sandbox only: the 138-character Tunisia profile is not verified, so this output is not a production import proof.';
+      result.appendChild(note);
+    }
+    if (data.pnm_text) {
+      const pre = document.createElement('pre');
+      pre.textContent = data.pnm_text;
+      result.appendChild(pre);
+    }
+    const artifacts = data.artifacts ?? {};
+    const artifactLines = Object.entries(artifacts)
+      .filter(([, value]) => typeof value === 'string' && value !== '')
+      .map(([key, value]) => `${key}: ${value}`);
+    if (artifactLines.length > 0) {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = 'Artifacts';
+      details.appendChild(summary);
+      const pre = document.createElement('pre');
+      pre.textContent = artifactLines.join('\n');
+      details.appendChild(pre);
+      result.appendChild(details);
+    }
+    const treatment = data.treatment_log;
+    if (treatment) {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = 'Treatment log summary';
+      details.appendChild(summary);
+      const pre = document.createElement('pre');
+      pre.textContent = JSON.stringify({
+        warnings: treatment.warnings,
+        gate_results: treatment.gate_results,
+      }, null, 2);
+      details.appendChild(pre);
+      result.appendChild(details);
+    }
+  }
+
+  function hideResult() {
+    result.hidden = true;
+    result.className = 'result';
+    result.innerHTML = '';
+  }
+
+  async function submit() {
+    if (state.submitting) return;
+    const errors = validate();
+    if (errors.length > 0) {
+      renderErrors(errors, true);
+      submitStatus.textContent = 'Fix the highlighted fields before exporting.';
+      return;
+    }
+    state.submitting = true;
+    submitBtn.disabled = true;
+    submitStatus.textContent = 'Running export checks...';
+    hideResult();
+    const payload = {
+      dossier_id: state.dossierId,
+      voucher_kind: state.voucherKind,
+      extraction: collect(),
+      source_reference: state.sourceReference,
+    };
+    try {
+      const response = await fetch('/api/pnm/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
+        state.passed = true;
+        submitStatus.textContent = '';
+        showSuccess(data);
+        renderErrors([]);
+      } else if (response.status === 422) {
+        state.passed = false;
+        const messages = (data.treatment_log?.gate_results ?? []).flatMap((gate) => gate.messages ?? []);
+        if (messages.length === 0) {
+          renderErrors([{ message: 'The export was blocked.' }], true);
+        } else {
+          const mapped = messages.map(mapGateMessage);
+          renderErrors(messages.map((message, index) => mapped[index] ?? { message }), true);
+        }
+        submitStatus.textContent = 'Correct the highlighted fields and resubmit.';
+      } else {
+        state.passed = false;
+        renderErrors([{ message: data.error ?? `Export failed (HTTP ${response.status}).` }], true);
+        submitStatus.textContent = '';
+      }
+    } catch (error) {
+      state.passed = false;
+      renderErrors([{ message: `Could not reach the server: ${error.message}` }], true);
+      submitStatus.textContent = '';
+    } finally {
+      state.submitting = false;
+      submitBtn.disabled = false;
+    }
+  }
+
+  function onEdit() {
+    if (state.passed) {
+      state.passed = false;
+      hideResult();
+    }
+    runValidation(false);
+  }
+
+  function runValidation(focusFirst) {
+    const errors = validate();
+    renderErrors(errors, focusFirst);
+    updateMissingRateHint();
+    return errors;
+  }
+
+  async function init() {
+    const raw = sessionStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      document.body.innerHTML = '<main class="card" style="margin:2rem"><h1>No correction session</h1><p>Go back to the extraction page and choose Correct invoice.</p><p><a href="/">Back to extraction</a></p></main>';
+      return;
+    }
+    try {
+      const data = JSON.parse(raw);
+      state.extraction = data.extraction;
+      state.dossierId = data.dossier_id;
+      state.voucherKind = data.voucher_kind;
+      state.sourceReference = data.source_reference;
+      state.imageUrl = data.image_url;
+      state.imageKind = data.image_kind ?? 'image';
+    } catch (error) {
+      document.body.innerHTML = '<main class="card" style="margin:2rem"><h1>Invalid correction session</h1><p><a href="/">Back to extraction</a></p></main>';
+      return;
+    }
+
+    try {
+      const response = await fetch(`/api/dossiers/${encodeURIComponent(state.dossierId)}`);
+      if (response.ok) {
+        state.dossier = await response.json();
+        state.fractionDigits = state.dossier.serialization_profile?.fraction_digits ?? 3;
+        state.roundingMode = state.dossier.rounding_mode ?? 'half_up';
+        state.vatAccounts = state.dossier.vat_accounts ?? {};
+      } else {
+        state.vatAccounts = {};
+      }
+    } catch (error) {
+      state.vatAccounts = {};
+    }
+
+    renderFields();
+    renderImage();
+    document.querySelectorAll('input, textarea').forEach((element) => element.addEventListener('input', onEdit));
+    $('addVatRate').addEventListener('click', addVatRate);
+    submitBtn.addEventListener('click', submit);
+    runValidation(false);
+  }
+
+  init();
+  </script>
+</body>
+</html>

@@ -23,7 +23,7 @@
     <section class="card">
       <h2>Source</h2>
       <input id="file" type="file" accept="image/*,.pdf">
-      <p><button id="run">Extract</button></p>
+      <p><button id="run">Extract</button> <button id="correct-invoice" disabled>Correct invoice</button></p>
       <div id="status"></div>
     </section>
     <section class="card">
@@ -66,6 +66,7 @@
   const exportBtn=document.querySelector('#export-pnm');
   const exportStatusEl=document.querySelector('#export-status');
   const exportOutput=document.querySelector('#export-output');
+  const correctBtn=document.querySelector('#correct-invoice');
   let lastExtraction=null;
 
   fetch('/api/config/status')
@@ -101,10 +102,41 @@
     try{
       const response=await fetch('/api/extract',{method:'POST',body:form});
       const data=await response.json();
-      if(response.ok)lastExtraction=data;
+      if(response.ok){
+        lastExtraction=data;
+        correctBtn.disabled=false;
+      }else{
+        lastExtraction=null;
+        correctBtn.disabled=true;
+      }
       output.textContent=JSON.stringify(data,null,2);
       statusEl.textContent=response.ok?'Extraction complete':'Extraction failed';
     }catch(error){statusEl.textContent='Request failed: '+error}
+  };
+
+  correctBtn.onclick=async()=>{
+    if(!file.files[0]){statusEl.textContent='Choose the invoice file again so its image can be shown.';return}
+    const extraction=lastExtraction??(function(){try{return JSON.parse(output.textContent||'null')}catch{return null}})();
+    if(!extraction){statusEl.textContent='There is no extraction to correct.';return}
+    const dossierId=dossierSelect.value;
+    if(!dossierId){statusEl.textContent='Select a dossier before correcting.';return}
+    statusEl.textContent='Preparing the invoice image...';
+    try{
+      const form=new FormData();
+      form.append('file',file.files[0]);
+      const response=await fetch('/api/invoice/image',{method:'POST',body:form});
+      const data=await response.json().catch(()=>({}));
+      if(!response.ok){statusEl.textContent='Could not store the invoice image: '+(data.error??response.status);return}
+      sessionStorage.setItem('cokampta-correction-v1',JSON.stringify({
+        extraction,
+        dossier_id:dossierId,
+        voucher_kind:voucherSelect.value,
+        source_reference:sourceRefInput.value||file.files[0].name,
+        image_url:data.url,
+        image_kind:data.kind
+      }));
+      location.href='/correct';
+    }catch(error){statusEl.textContent='Could not prepare the correction: '+error}
   };
 
   exportBtn.onclick=async()=>{

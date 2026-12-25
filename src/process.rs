@@ -2,6 +2,7 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Multipart, Path, State},
     http::StatusCode,
+    http::header,
     response::{Html, IntoResponse},
     routing::{get, post},
 };
@@ -14,6 +15,7 @@ use crate::{
     config::{
         CabinetSpec, CompanyDossier, ConfigStatus, ConfigStore, EntryType, StoreError, VoucherKind,
     },
+    image_store,
     model::{ApiError, InvoiceExtraction},
     ollama::{call_ollama, encode_image},
     pnm::{
@@ -29,9 +31,12 @@ pub fn router() -> Router {
 pub fn router_with_store(store: ConfigStore) -> Router {
     Router::new()
         .route("/", get(index))
+        .route("/correct", get(correction_page))
         .route("/api/extract", post(extract))
         .route("/api/schema", get(schema))
         .route("/api/config/status", get(config_status))
+        .route("/api/invoice/image", post(upload_image))
+        .route("/api/invoice/image/:id", get(get_image))
         .route("/api/cabinet", get(get_cabinet).put(put_cabinet))
         .route("/api/dossiers", get(list_dossiers).post(create_dossier))
         .route("/api/dossiers/:id", get(get_dossier).put(update_dossier))
@@ -42,6 +47,62 @@ pub fn router_with_store(store: ConfigStore) -> Router {
 
 async fn index() -> Html<&'static str> {
     Html(include_str!("index.html"))
+}
+
+async fn correction_page() -> Html<&'static str> {
+    Html(include_str!("correction.html"))
+}
+
+fn image_error(status: StatusCode, message: String) -> axum::response::Response {
+    (status, Json(ApiError { error: message })).into_response()
+}
+
+async fn upload_image(
+    State(store): State<ConfigStore>,
+    mut multipart: Multipart,
+) -> impl IntoResponse {
+    let mut uploaded = None;
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if field.file_name().is_some() {
+            let filename = field.file_name().unwrap_or_default().to_string();
+            let content_type = field.content_type().unwrap_or("").to_string();
+            match field.bytes().await {
+                Ok(bytes) => {
+                    uploaded = Some((filename, content_type, bytes));
+                    break;
+                }
+                Err(error) => {
+                    return image_error(
+                        StatusCode::BAD_REQUEST,
+                        format!("unable to read upload: {error}"),
+                    );
+                }
+            }
+        }
+    }
+
+    let Some((filename, content_type, bytes)) = uploaded else {
+        return image_error(StatusCode::BAD_REQUEST, "No file uploaded".into());
+    };
+
+    match image_store::store_image(store.root(), &bytes, &filename, &content_type) {
+        Ok(image) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "url": image.url,
+                "kind": image.kind,
+            })),
+        )
+            .into_response(),
+        Err(error) => image_error(StatusCode::BAD_REQUEST, error),
+    }
+}
+
+async fn get_image(State(store): State<ConfigStore>, Path(id): Path<String>) -> impl IntoResponse {
+    match image_store::load_image(store.root(), &id) {
+        Some((bytes, mime)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+        None => image_error(StatusCode::NOT_FOUND, "Image not found".into()),
+    }
 }
 
 async fn schema() -> Json<serde_json::Value> {
